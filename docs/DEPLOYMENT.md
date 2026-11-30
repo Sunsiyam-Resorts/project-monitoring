@@ -64,9 +64,11 @@ Keep all values out of GitHub and chat messages. The application creates its own
 cd /opt/project-monitoring
 sudo docker compose up -d --build                        # the first build takes a few minutes
 sudo docker compose ps                                   # both services "healthy"
-curl -s http://127.0.0.1:3080/api/index?action=config    # {"configured":true,"demo":false,...}
+sudo docker compose exec portal /app/portal healthcheck  # {"configured":true,"demo":false,...}
 sudo docker compose logs -f portal                       # follow the portal log
 ```
+
+`action=config` answers only the container's own health check; from anywhere else, including the tunnel and `curl` on the server, it returns 404.
 
 Both containers restart automatically after a crash or a server reboot (`restart: unless-stopped`).
 

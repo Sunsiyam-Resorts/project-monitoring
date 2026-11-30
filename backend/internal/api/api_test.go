@@ -149,9 +149,46 @@ func (f *fixture) signIn(username, password string, secret *string) string {
 	return m[1]
 }
 
+// config answers only the container's own health check (loopback, not proxied).
+func configRequest(srv http.Handler, method string, remote string, header map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, "/api/index?action=config", nil)
+	req.RemoteAddr = remote
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestConfigOnlyFromSameMachine(t *testing.T) {
+	f := newFixture(t)
+	for name, c := range map[string]struct {
+		remote string
+		header map[string]string
+	}{
+		"other address":       {"192.0.2.1:1234", nil},
+		"Docker gateway":      {"172.18.0.1:40000", nil},
+		"Cloudflare Tunnel":   {"127.0.0.1:40000", map[string]string{"Cf-Connecting-Ip": "198.51.100.7", "Cf-Ray": "8f00-LHR"}},
+		"Cf-Ray only":         {"127.0.0.1:40000", map[string]string{"Cf-Ray": "8f00-LHR"}},
+		"forwarded":           {"[::1]:40000", map[string]string{"X-Forwarded-For": "198.51.100.7"}},
+		"standard forwarding": {"127.0.0.1:40000", map[string]string{"Forwarded": "for=198.51.100.7"}},
+		"unparsable address":  {"not an address", nil},
+	} {
+		if rec := configRequest(f.srv, "GET", c.remote, c.header); rec.Code != 404 || rec.Body.String() != `{"error":"Not found"}` {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	for _, remote := range []string{"127.0.0.1:40000", "[::1]:40000"} {
+		if rec := configRequest(f.srv, "GET", remote, nil); rec.Code != 200 {
+			t.Errorf("%s: %d %s", remote, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestConfigAndHeaders(t *testing.T) {
 	f := newFixture(t)
-	rec := f.request("GET", "/api/index?action=config", "", nil)
+	rec := configRequest(f.srv, "GET", "127.0.0.1:40000", nil)
 	if rec.Code != 200 || rec.Body.String() != `{"configured":true,"demo":false,"emailReset":false}` {
 		t.Fatalf("config: %d %s", rec.Code, rec.Body.String())
 	}
@@ -166,7 +203,7 @@ func TestConfigAndHeaders(t *testing.T) {
 		}
 	}
 	f.env["RESEND_API_KEY"] = "re_fictional"
-	if rec := f.request("POST", "/api/index?action=config", "", nil); !strings.Contains(rec.Body.String(), `"emailReset":true`) {
+	if rec := configRequest(f.srv, "POST", "127.0.0.1:40000", nil); !strings.Contains(rec.Body.String(), `"emailReset":true`) {
 		t.Fatalf("config with email: %s", rec.Body.String())
 	}
 }
@@ -178,7 +215,9 @@ func TestNotConfigured(t *testing.T) {
 		"state":  `{"error":"Database not connected. Use the labelled demo for testing."}`,
 	} {
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest("GET", "/api/index?action="+action, nil))
+		req := httptest.NewRequest("GET", "/api/index?action="+action, nil)
+		req.RemoteAddr = "127.0.0.1:40000"
+		srv.ServeHTTP(rec, req)
 		if rec.Body.String() != want {
 			t.Fatalf("%s: %d %s", action, rec.Code, rec.Body.String())
 		}

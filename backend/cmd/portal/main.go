@@ -3,11 +3,13 @@
 //
 //	portal              serve on HOST:PORT (default 127.0.0.1:3000)
 //	portal healthcheck  exit 0 when the local portal answers /api/index?action=config
+//	                    (answered only over loopback, i.e. inside the container)
 package main
 
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -77,7 +79,10 @@ func healthcheck() int {
 	if err != nil {
 		return 1
 	}
-	res.Body.Close()
+	defer res.Body.Close()
+	// Shown by `docker compose exec portal /app/portal healthcheck`, e.g. {"configured":true,...}.
+	io.Copy(os.Stdout, io.LimitReader(res.Body, 4096))
+	os.Stdout.WriteString("\n")
 	if res.StatusCode != http.StatusOK {
 		return 1
 	}

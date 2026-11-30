@@ -167,6 +167,23 @@ func clientAddress(r *http.Request) string {
 	return "unknown"
 }
 
+// fromSameMachine reports whether r was made over loopback straight to this server, not
+// forwarded by a proxy or the Cloudflare Tunnel. In the container only its own health
+// check qualifies: requests through the published port arrive from the Docker gateway.
+func fromSameMachine(r *http.Request) bool {
+	for _, h := range []string{"Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "Forwarded"} {
+		if len(r.Header.Values(h)) > 0 {
+			return false
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // sessionCookie finds /(?:^|;\s*)portal_session=([a-f0-9]{64})(?:;|$)/ in the
 // Cookie header(s).
 func sessionCookie(r *http.Request) string {

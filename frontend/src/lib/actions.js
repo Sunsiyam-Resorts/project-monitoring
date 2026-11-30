@@ -80,15 +80,10 @@ export function createActions(store) {
       return;
     }
     try {
-      const c = await api("config");
-      if (c.configured) {
-        try {
-          const r = await api("state");
-          if (alive()) set({ boot: false, user: r.user, state: r.state });
-          return;
-        } catch { /* not signed in */ }
-      }
-    } catch { /* API unavailable: sign-in and demo still work */ }
+      const r = await api("state");
+      if (alive()) set({ boot: false, user: r.user, state: r.state });
+      return;
+    } catch { /* not signed in, or no database or API: sign-in and demo still work */ }
     if (alive()) set({ boot: false });
   }
 

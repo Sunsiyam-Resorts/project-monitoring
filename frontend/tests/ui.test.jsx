@@ -50,7 +50,10 @@ async function app(seed, handleFetch, { withoutRandomUUID = false, keepUrl = fal
   const restore = { fetch: window.fetch, createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
   if (withoutRandomUUID) Object.defineProperty(window.crypto, "randomUUID", { value: undefined, configurable: true });
   if (seed) localStorage.setItem("ss-project-monitoring-demo-v1", JSON.stringify(seed));
-  window.fetch = handleFetch || (async () => ({ ok: true, json: async () => ({ configured: false }) }));
+  // Default: a server without a database, as the browser-only demo sees it.
+  window.fetch = handleFetch || (async (url) => String(url).includes("action=state")
+    ? { ok: false, json: async () => ({ error: "Database not connected. Use the labelled demo for testing." }) }
+    : { ok: true, json: async () => ({}) });
   const root = createRoot(document.getElementById("app"));
   await act(async () => root.render(<StrictMode><App /></StrictMode>));
   await flush();
@@ -1367,7 +1370,7 @@ test("A live session signs out after 15 minutes of inactivity, never while activ
   const w = await app(null, async (url, options = {}) => {
     const action = new URL(url, "http://localhost:3000").searchParams.get("action");
     calls.push({ action, background: options.headers?.["X-Portal-Background"] === "1" });
-    return { ok: true, json: async () => action === "config" ? { configured: true } : action === "state" ? { user, state: seed } : { ok: true } };
+    return { ok: true, json: async () => action === "state" ? { user, state: seed } : { ok: true } };
   });
   const later = async (ms) => {
     offset += ms;
@@ -1423,12 +1426,14 @@ test("The background refresh tells the server it is not user activity", async ()
   const w = await app(null, async (url, options = {}) => {
     const action = new URL(url, "http://localhost:3000").searchParams.get("action");
     calls.push({ action, background: options.headers?.["X-Portal-Background"] === "1" });
-    return { ok: true, json: async () => action === "config" ? { configured: true } : action === "state" ? { user, state: seed } : { ok: true } };
+    return { ok: true, json: async () => action === "state" ? { user, state: seed } : { ok: true } };
   });
   try {
     await flush();
     const startup = calls.find((c) => c.action === "state");
     assert.equal(startup.background, false); // opening the portal is activity
+    assert.equal(calls[0].action, "state"); // a signed-in session is restored straight from state
+    assert.ok(!calls.some((c) => c.action === "config")); // config is only for the container health check
     await act(() => sleep(30100)); // the 30-second refresh
     const refresh = calls.filter((c) => c.action === "state").at(-1);
     assert.notEqual(refresh, startup);

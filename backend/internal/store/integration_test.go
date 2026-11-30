@@ -91,6 +91,9 @@ func (p *portal) call(method, query, body, cookie string, header ...string) resp
 		rd = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, "/api/index?"+query, rd)
+	if query == "action=config" {
+		req.RemoteAddr = "127.0.0.1:40000" // config answers only the container's own health check
+	}
 	if method == "POST" {
 		req.Header.Set("Origin", "http://example.com")
 	}

@@ -190,6 +190,12 @@ func (h *handler) serveAPI(w http.ResponseWriter, r *http.Request, body any) {
 	}
 	configured := h.Store.Configured()
 	if action == "config" {
+		// Only for the container's health check: the browser app does not use it, and
+		// nobody reaching the portal through the Cloudflare Tunnel gets to see it.
+		if !fromSameMachine(r) {
+			send(http.StatusNotFound, object{{"error", "Not found"}})
+			return
+		}
 		send(http.StatusOK, object{{"configured", configured}, {"demo", !configured}, {"emailReset", h.Getenv("RESEND_API_KEY") != ""}})
 		return
 	}

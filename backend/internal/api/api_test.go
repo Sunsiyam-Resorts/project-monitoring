@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,38 +23,69 @@ import (
 	"github.com/Sunsiyam-Resorts/project-monitoring/backend/internal/domain"
 )
 
-// All names, emails, passwords and keys below are fictional.
+// All names, emails, accounts and keys below are fictional.
 const (
-	adminPassword = "Fictional-Admin-Pass-1"
-	encryptionKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	ssoSecret     = "fictional-erp-sso-secret-for-tests-0001"
-	origin        = "http://example.com" // httptest's default host
-	pdf           = "JVBERi0xLjQKJcfsj6IKZmljdGlvbmFs"
+	ssoSecret = "fictional-erp-sso-secret-for-tests-0001"
+	origin    = "http://example.com" // httptest's default host
+	pdf       = "JVBERi0xLjQKJcfsj6IKZmljdGlvbmFs"
 )
 
 type fixture struct {
-	t      *testing.T
-	srv    *Server
-	store  *memStore
-	env    map[string]string
-	now    time.Time
-	mail   []string
-	mailOK bool
+	t         *testing.T
+	srv       *Server
+	store     *memStore
+	env       map[string]string
+	now       time.Time
+	microsoft *fakeMicrosoft
+}
+
+// fakeMicrosoft stands in for Microsoft Entra ID: signing in with code "<account>" returns
+// accounts[account], once the callback presents the nonce and PKCE verifier of a sign-in
+// that was started.
+type fakeMicrosoft struct {
+	pending  map[string][2]string // state -> nonce, verifier
+	accounts map[string]auth.MicrosoftIdentity
+	down     bool // Microsoft cannot be reached
+}
+
+func (m *fakeMicrosoft) AuthURL(_ context.Context, state, nonce, verifier string) (string, error) {
+	if m.down {
+		return "", fmt.Errorf("fictional outage")
+	}
+	m.pending[state] = [2]string{nonce, verifier}
+	return "https://login.example.test/authorize?state=" + state, nil
+}
+
+func (m *fakeMicrosoft) Identify(_ context.Context, code, verifier, nonce string) (auth.MicrosoftIdentity, error) {
+	for state, p := range m.pending {
+		if p == [2]string{nonce, verifier} {
+			delete(m.pending, state)
+			if code == "expired-secret" {
+				return auth.MicrosoftIdentity{}, fmt.Errorf("%w: fictional invalid_client", auth.ErrMicrosoftUnavailable)
+			}
+			if id, ok := m.accounts[code]; ok {
+				return id, nil
+			}
+		}
+	}
+	return auth.MicrosoftIdentity{}, fmt.Errorf("fictional Microsoft: invalid sign-in")
 }
 
 func newFixture(t *testing.T) *fixture {
-	f := &fixture{t: t, now: time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC), mailOK: true,
-		env: map[string]string{"AUTH_ENCRYPTION_KEY": encryptionKey, "ERP_SSO_SECRET": ssoSecret}}
+	f := &fixture{t: t, now: time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC),
+		env: map[string]string{"ERP_SSO_SECRET": ssoSecret},
+		microsoft: &fakeMicrosoft{pending: map[string][2]string{}, accounts: map[string]auth.MicrosoftIdentity{
+			"admin":   {ObjectID: "oid-admin", Email: "admin@example.test", Username: "admin@example.test", Name: "Administrator"},
+			"finance": {ObjectID: "oid-finance", Username: "Finance@Example.test"},
+			"other":   {ObjectID: "oid-other", Username: "other@example.test"},
+		}}}
 	s := domain.EmptyState()
-	hash, err := auth.PasswordHash(adminPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
 	s.Users = append(s.Users, &domain.User{
 		ID: domain.Ptr("initial-admin"), Name: domain.Ptr("Administrator"), Username: domain.Ptr("fictional.admin"),
 		Email: domain.Ptr("admin@example.test"), Role: domain.Ptr("Admin"), Companies: []string{},
-		GroupAccess: domain.Ptr(true), Active: domain.Ptr(true), PasswordHash: &hash, Extra: domain.Extra{"team": ""},
+		GroupAccess: domain.Ptr(true), Active: domain.Ptr(true), Extra: domain.Extra{"team": ""},
 	})
+	var err error
 	rules := &domain.Rules{NewID: domain.RandomID, Clock: func() int64 { return f.now.UnixMilli() }}
 	f.store = newMemStore(rules, func() time.Time { return f.now }, s)
 	dir := t.TempDir()
@@ -64,11 +97,7 @@ func newFixture(t *testing.T) *fixture {
 	os.WriteFile(filepath.Join(dir, "icon.svg"), []byte("<svg/>"), 0o644)
 	f.srv, err = NewServer(Config{
 		Store: f.store, Rules: rules, Getenv: func(k string) string { return f.env[k] },
-		Now: func() time.Time { return f.now }, Log: log.New(io.Discard, "", 0),
-		Mail: func(ctx context.Context, key string, message []byte) (bool, error) {
-			f.mail = append(f.mail, string(message))
-			return f.mailOK, nil
-		},
+		Now: func() time.Time { return f.now }, Log: log.New(io.Discard, "", 0), Microsoft: f.microsoft,
 	}, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -129,24 +158,42 @@ func expect(t *testing.T, rec *httptest.ResponseRecorder, status int, error stri
 
 var cookiePattern = regexp.MustCompile(`^portal_session=([a-f0-9]{64}); HttpOnly; SameSite=Strict; Path=/$`)
 
-// signIn signs in with password and authenticator, enrolling on first use.
-func (f *fixture) signIn(username, password string, secret *string) string {
+// microsoftSignIn starts a Microsoft sign-in and returns from Microsoft with code. It
+// returns the callback's response.
+func (f *fixture) microsoftSignIn(code string) *httptest.ResponseRecorder {
 	t := f.t
 	t.Helper()
-	rec := f.post("login", `{"username":"`+username+`","password":"`+password+`"}`, "")
-	expect(t, rec, 200, "")
-	login := body(t, rec)
-	if login["enroll"] == true {
-		*secret = login["secret"].(string)
+	start := f.request("GET", "/api/auth/microsoft", "", nil)
+	if start.Code != 303 {
+		t.Fatalf("start: %d %s", start.Code, start.Body.String())
 	}
-	f.now = f.now.Add(30 * time.Second) // a fresh code each time
-	rec = f.post("verify", `{"challenge":"`+login["challenge"].(string)+`","code":"`+auth.TOTP(*secret, f.now.UnixMilli())+`"}`, "")
-	expect(t, rec, 200, "")
-	m := cookiePattern.FindStringSubmatch(rec.Header().Get("Set-Cookie"))
-	if m == nil {
-		t.Fatalf("session cookie %q", rec.Header().Get("Set-Cookie"))
+	to, err := url.Parse(start.Header().Get("Location"))
+	if err != nil || to.Host != "login.example.test" {
+		t.Fatalf("start location %q", start.Header().Get("Location"))
 	}
-	return m[1]
+	pending := strings.SplitN(start.Header().Get("Set-Cookie"), ";", 2)[0]
+	return f.request("GET", "/api/auth/microsoft/callback?code="+code+"&state="+to.Query().Get("state"), "", map[string]string{"Cookie": pending})
+}
+
+// sessionFrom returns the session cookie set by rec, or "".
+func sessionFrom(rec *httptest.ResponseRecorder) string {
+	for _, c := range rec.Header().Values("Set-Cookie") {
+		if m := cookiePattern.FindStringSubmatch(c); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// signIn signs in with Microsoft as the account for code.
+func (f *fixture) signIn(code string) string {
+	f.t.Helper()
+	rec := f.microsoftSignIn(code)
+	cookie := sessionFrom(rec)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/" || cookie == "" {
+		f.t.Fatalf("sign-in %s: %d %q %v", code, rec.Code, rec.Header().Get("Location"), rec.Header().Values("Set-Cookie"))
+	}
+	return cookie
 }
 
 // config answers only the container's own health check (loopback, not proxied).
@@ -189,7 +236,7 @@ func TestConfigOnlyFromSameMachine(t *testing.T) {
 func TestConfigAndHeaders(t *testing.T) {
 	f := newFixture(t)
 	rec := configRequest(f.srv, "GET", "127.0.0.1:40000", nil)
-	if rec.Code != 200 || rec.Body.String() != `{"configured":true,"demo":false,"emailReset":false}` {
+	if rec.Code != 200 || rec.Body.String() != `{"configured":true,"demo":false,"microsoft":true}` {
 		t.Fatalf("config: %d %s", rec.Code, rec.Body.String())
 	}
 	want := map[string]string{
@@ -202,16 +249,15 @@ func TestConfigAndHeaders(t *testing.T) {
 			t.Errorf("%s: %q, want %q", k, got, v)
 		}
 	}
-	f.env["RESEND_API_KEY"] = "re_fictional"
-	if rec := configRequest(f.srv, "POST", "127.0.0.1:40000", nil); !strings.Contains(rec.Body.String(), `"emailReset":true`) {
-		t.Fatalf("config with email: %s", rec.Body.String())
+	if rec := configRequest(f.srv, "POST", "127.0.0.1:40000", nil); rec.Code != 200 {
+		t.Fatalf("config by POST: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestNotConfigured(t *testing.T) {
 	srv, _ := NewServer(Config{Store: &unconfigured{}, Rules: domain.NewRules(), Getenv: func(string) string { return "" }}, t.TempDir())
 	for action, want := range map[string]string{
-		"config": `{"configured":false,"demo":true,"emailReset":false}`,
+		"config": `{"configured":false,"demo":true,"microsoft":false}`,
 		"state":  `{"error":"Database not connected. Use the labelled demo for testing."}`,
 	} {
 		rec := httptest.NewRecorder()
@@ -232,11 +278,15 @@ func TestMethodsOriginAndBody(t *testing.T) {
 	f := newFixture(t)
 	expect(t, f.request("PUT", "/api/index?action=state", "", nil), 405, "Method not allowed")
 	expect(t, f.request("GET", "/api/index?action=command", "", nil), 405, "POST required")
-	expect(t, f.request("POST", "/api/index?action=login", "{}", nil), 403, "Same-origin request required")
-	expect(t, f.request("POST", "/api/index?action=login", "{}", map[string]string{"Origin": "https://attacker.test"}), 403, "Same-origin request required")
-	expect(t, f.request("POST", "/api/index?action=login", "{}", map[string]string{"Origin": "null"}), 400, "Invalid URL")
-	expect(t, f.request("POST", "/api/index?action=login", "{}", map[string]string{"Origin": "http://EXAMPLE.com:80"}), 400, "Invalid username or password")
-	rec := f.request("POST", "/api/index?action=login", "{bad", map[string]string{"Origin": origin})
+	expect(t, f.request("POST", "/api/index?action=logout", "{}", nil), 403, "Same-origin request required")
+	expect(t, f.request("POST", "/api/index?action=logout", "{}", map[string]string{"Origin": "https://attacker.test"}), 403, "Same-origin request required")
+	expect(t, f.request("POST", "/api/index?action=logout", "{}", map[string]string{"Origin": "null"}), 400, "Invalid URL")
+	expect(t, f.request("POST", "/api/index?action=logout", "{}", map[string]string{"Origin": "http://EXAMPLE.com:80"}), 401, "Sign in required")
+	// The retired password sign-in endpoints are gone.
+	for _, action := range []string{"login", "verify", "reset-start", "reset-finish"} {
+		expect(t, f.request("POST", "/api/index?action="+action, "{}", map[string]string{"Origin": origin}), 401, "Sign in required")
+	}
+	rec := f.request("POST", "/api/index?action=logout", "{bad", map[string]string{"Origin": origin})
 	if rec.Code != 400 || rec.Body.String() != `{"error":"Invalid request body"}` || rec.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("invalid JSON: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
 	}
@@ -252,42 +302,16 @@ func TestMethodsOriginAndBody(t *testing.T) {
 
 func TestSignInStateCommandsFilesAndLogout(t *testing.T) {
 	f := newFixture(t)
-	expect(t, f.post("login", `{"username":"fictional.admin","password":"wrong-password"}`, ""), 400, "Invalid username or password")
-
-	rec := f.post("login", `{"username":"FICTIONAL.ADMIN","password":"`+adminPassword+`"}`, "")
+	cookie := f.signIn("admin")
+	rec := f.get("state", cookie)
 	expect(t, rec, 200, "")
-	if !regexp.MustCompile(`^\{"challenge":"[a-f0-9]{64}","enroll":true,"secret":"[A-Z2-7]{32}","uri":"otpauth://totp/Sun%20Siyam:fictional.admin\?secret=[A-Z2-7]{32}&issuer=Sun\+Siyam&algorithm=SHA1&digits=6&period=30","qrCode":"data:image/png;base64,[^"]+"\}$`).MatchString(rec.Body.String()) {
-		t.Fatalf("enrollment response: %.300s", rec.Body.String())
+	signedIn := body(t, rec)
+	if signedIn["user"].(map[string]any)["team"] != "" || signedIn["state"].(map[string]any)["counters"] != nil {
+		t.Fatalf("state response: %v", signedIn["user"])
 	}
-	login := body(t, rec)
-	secret := login["secret"].(string)
-	expect(t, f.post("verify", `{"challenge":"`+login["challenge"].(string)+`","code":"000000"}`, ""), 400, "Invalid authenticator code")
-	code := auth.TOTP(secret, f.now.UnixMilli())
-	rec = f.post("verify", `{"challenge":"`+login["challenge"].(string)+`","code":"`+code+`"}`, "")
-	expect(t, rec, 200, "")
-	cookie := cookiePattern.FindStringSubmatch(rec.Header().Get("Set-Cookie"))[1]
-	verified := body(t, rec)
-	if verified["user"].(map[string]any)["team"] != "" || verified["state"].(map[string]any)["counters"] != nil {
-		t.Fatalf("verify response: %v", verified["user"])
+	if strings.Contains(rec.Body.String(), "microsoftId") || strings.Contains(rec.Body.String(), "oid-admin") {
+		t.Fatal("the linked Microsoft account must not be sent to the browser")
 	}
-	if strings.Contains(rec.Body.String(), "passwordHash") || strings.Contains(rec.Body.String(), "totpSecret") {
-		t.Fatal("secrets in the state response")
-	}
-	stored := f.store.load().Users[0]
-	if stored.TOTPSecret == nil || *stored.LastTOTP != code {
-		t.Fatal("enrolment not stored")
-	}
-	if got, _ := auth.Decrypt(encryptionKey, *stored.TOTPSecret); got != secret {
-		t.Fatal("stored key is not the encrypted enrolment key")
-	}
-	// The challenge is single use, and a code is accepted once.
-	expect(t, f.post("verify", `{"challenge":"`+login["challenge"].(string)+`","code":"`+code+`"}`, ""), 400, "Sign-in challenge expired")
-	rec = f.post("login", `{"username":"fictional.admin","password":"`+adminPassword+`"}`, "")
-	if !regexp.MustCompile(`^\{"challenge":"[a-f0-9]{64}"\}$`).MatchString(rec.Body.String()) {
-		t.Fatalf("second login: %s", rec.Body.String())
-	}
-	expect(t, f.post("verify", `{"challenge":"`+body(t, rec)["challenge"].(string)+`","code":"`+code+`"}`, ""), 400, "Code already used. Wait for a new code.")
-
 	expect(t, f.get("state", cookie), 200, "")
 	expect(t, f.post("unknown", "{}", cookie), 400, "Unknown endpoint")
 	commands := []string{
@@ -323,38 +347,47 @@ func TestSignInStateCommandsFilesAndLogout(t *testing.T) {
 	expect(t, f.get("file&kind=order&id="+orderID+"&index=1", cookie), 400, "File not available")
 	expect(t, f.get("file&kind=secret&id="+orderID, cookie), 400, "Invalid document type")
 
-	// Users: Admin only; a new user needs an initial password, which is hashed.
+	// Users: Admin only. A user signs in with the Microsoft account of their email; there
+	// are no passwords.
 	user := `{"id":"fictional-finance","name":"Fictional Finance","username":"finance","email":"Finance@Example.test","role":"Finance","groupAccess":true}`
-	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+user+`}}`, cookie), 400, "Initial password required")
-	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+user+`,"password":"short"}}`, cookie), 503,
-		"Portal setup incomplete. Check database and environment configuration.")
-	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+user+`,"password":"Fictional-Finance-1"}}`, cookie), 200, "")
+	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+user+`}}`, cookie), 200, "")
 	finance := f.store.load().Users[1]
-	if *finance.Email != "finance@example.test" || !auth.PasswordOK("Fictional-Finance-1", finance.PasswordHash) {
+	if *finance.Email != "finance@example.test" || finance.PasswordHash != nil {
 		t.Fatalf("saved user: %s", domain.Marshal(finance))
 	}
-	var financeSecret string
-	financeCookie := f.signIn("finance", "Fictional-Finance-1", &financeSecret)
+	financeCookie := f.signIn("finance")
 	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+user+`}}`, financeCookie), 400, "Admin required")
-	// Other Admin changes, such as the name or company access, keep the user signed in and
-	// apply at once; a new password, a new username or deactivation ends the user's sessions.
+	// Other Admin changes, such as the name, username or company access, keep the user signed
+	// in and apply at once; a new email or deactivation ends the user's sessions.
 	renamed := strings.Replace(user, "Fictional Finance", "Fictional Finance Officer", 1)
 	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+renamed+`}}`, cookie), 200, "")
 	expect(t, f.get("state", financeCookie), 200, "")
 	if got := body(t, f.get("state", financeCookie))["user"].(map[string]any)["name"]; got != "Fictional Finance Officer" {
 		t.Fatalf("renamed user: %v", got)
 	}
-	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+renamed+`,"password":"Fictional-Finance-2"}}`, cookie), 200, "")
+	renamed = strings.Replace(renamed, `"username":"finance"`, `"username":"finance.officer"`, 1)
+	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+renamed+`}}`, cookie), 200, "")
+	expect(t, f.get("state", financeCookie), 200, "")
+	// A new email unlinks the Microsoft account: the account of the new email is linked at
+	// its first sign-in, and the old one no longer gets in.
+	moved := strings.Replace(renamed, "Finance@Example.test", "other@example.test", 1)
+	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+moved+`}}`, cookie), 200, "")
 	expect(t, f.get("state", financeCookie), 401, "Sign in required")
-	financeCookie = f.signIn("finance", "Fictional-Finance-2", &financeSecret)
-	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+strings.Replace(renamed, `"username":"finance"`, `"username":"finance.officer"`, 1)+`}}`, cookie), 200, "")
+	if _, linked := f.store.load().Users[1].Extra["microsoftId"]; linked {
+		t.Fatal("a new email must unlink the Microsoft account")
+	}
+	if rec := f.microsoftSignIn("finance"); rec.Header().Get("Location") != "/?signin=not-registered" {
+		t.Fatalf("old account after an email change: %q", rec.Header().Get("Location"))
+	}
+	financeCookie = f.signIn("other")
+	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+strings.Replace(moved, `"groupAccess":true`, `"groupAccess":true,"active":false`, 1)+`}}`, cookie), 200, "")
 	expect(t, f.get("state", financeCookie), 401, "Sign in required")
-	financeCookie = f.signIn("finance.officer", "Fictional-Finance-2", &financeSecret)
-	expect(t, f.post("command", `{"type":"user.save","data":{"record":`+strings.Replace(renamed, `"username":"finance"`, `"username":"finance.officer","active":false`, 1)+`}}`, cookie), 200, "")
-	expect(t, f.get("state", financeCookie), 401, "Sign in required")
+	if rec := f.microsoftSignIn("other"); rec.Header().Get("Location") != "/?signin=not-registered" {
+		t.Fatalf("deactivated user: %q", rec.Header().Get("Location"))
+	}
 
 	// Signing out ends this browser's session only: the same user elsewhere stays signed in.
-	elsewhere := f.signIn("fictional.admin", adminPassword, &secret)
+	elsewhere := f.signIn("admin")
 
 	rec = f.post("logout", "{}", cookie)
 	expect(t, rec, 200, "")
@@ -365,69 +398,113 @@ func TestSignInStateCommandsFilesAndLogout(t *testing.T) {
 	expect(t, f.get("state", elsewhere), 200, "")
 
 	f.env["NODE_ENV"] = "production"
-	rec = f.post("login", `{"username":"fictional.admin","password":"`+adminPassword+`"}`, "")
-	f.now = f.now.Add(30 * time.Second)
-	rec = f.post("verify", `{"challenge":"`+body(t, rec)["challenge"].(string)+`","code":"`+auth.TOTP(secret, f.now.UnixMilli())+`"}`, "")
-	if !strings.HasSuffix(rec.Header().Get("Set-Cookie"), "; Path=/; Secure") {
-		t.Fatalf("production cookie: %q", rec.Header().Get("Set-Cookie"))
+	rec = f.microsoftSignIn("admin")
+	if got := rec.Header().Values("Set-Cookie"); len(got) != 2 || !strings.HasSuffix(got[0], "; Max-Age=0; Secure") || !strings.HasSuffix(got[1], "; Path=/; Secure") {
+		t.Fatalf("production cookies: %q", got)
 	}
-}
-
-func TestMissingEncryptionKeyIsASetupError(t *testing.T) {
-	f := newFixture(t)
-	delete(f.env, "AUTH_ENCRYPTION_KEY")
-	expect(t, f.post("login", `{"username":"fictional.admin","password":"`+adminPassword+`"}`, ""), 503,
-		"Portal setup incomplete. Check database and environment configuration.")
 }
 
 func TestThrottle(t *testing.T) {
 	f := newFixture(t)
 	for i := 0; i < 15; i++ {
-		expect(t, f.post("login", `{"username":"nobody","password":"x"}`, ""), 400, "Invalid username or password")
+		f.request("GET", "/api/index?action=sso&token=x", "", nil)
 	}
-	expect(t, f.post("login", `{"username":"nobody","password":"x"}`, ""), 400, "Too many attempts. Try again in 15 minutes.")
+	expect(t, f.request("GET", ssoLink("admin@example.test", "fictional-jti-1", f.now), "", nil), 400, "Too many attempts. Try again in 15 minutes.")
 	// Counted per action and per visitor address (Cloudflare's header first).
-	expect(t, f.post("verify", `{}`, ""), 400, "Sign-in challenge expired")
-	h := map[string]string{"Origin": origin, "CF-Connecting-IP": "203.0.113.7"}
-	expect(t, f.request("POST", "/api/index?action=login", `{"username":"nobody"}`, h), 400, "Invalid username or password")
-	if f.store.attempts["login:203.0.113.7"] != 1 || f.store.attempts["login:192.0.2.1"] != 16 {
+	h := map[string]string{"CF-Connecting-IP": "203.0.113.7"}
+	if rec := f.request("GET", ssoLink("admin@example.test", "fictional-jti-2", f.now), "", h); rec.Header().Get("Location") != "/" {
+		t.Fatalf("other address: %q", rec.Header().Get("Location"))
+	}
+	if f.store.attempts["sso:203.0.113.7"] != 1 || f.store.attempts["sso:192.0.2.1"] != 16 {
 		t.Fatalf("throttle keys: %v", f.store.attempts)
 	}
 }
 
-func TestPasswordReset(t *testing.T) {
+// Microsoft sign-in admits only active users an Admin added, by the email of their Microsoft
+// account, and links that account at the first sign-in.
+func TestMicrosoftSignIn(t *testing.T) {
 	f := newFixture(t)
-	expect(t, f.post("reset-start", `{"email":"admin@example.test"}`, ""), 503, "Portal setup incomplete. Check database and environment configuration.")
-	f.env["RESEND_API_KEY"], f.env["MAIL_FROM"] = "re_fictional", "Portal <portal@example.test>"
-	rec := f.post("reset-start", `{"email":"nobody@example.test"}`, "")
-	expect(t, rec, 200, "")
-	if body(t, rec)["message"] != "If the email matches an active account, an OTP has been sent." || len(f.mail) != 0 {
-		t.Fatal("unknown email must look the same and send nothing")
+	start := f.request("GET", "/api/auth/microsoft", "", nil)
+	pending := start.Header().Get("Set-Cookie")
+	if start.Code != 303 || start.Header().Get("Cache-Control") != "no-store" ||
+		!regexp.MustCompile(`^portal_signin=[a-f0-9]{64}\.[a-f0-9]{64}\.[a-f0-9]{64}; HttpOnly; SameSite=Lax; Path=/api/auth/microsoft; Max-Age=600$`).MatchString(pending) {
+		t.Fatalf("start: %d %q", start.Code, pending)
 	}
-	rec = f.post("reset-start", `{"email":"ADMIN@example.test"}`, "")
-	expect(t, rec, 200, "")
-	challenge := body(t, rec)["challenge"].(string)
-	if len(f.mail) != 1 {
-		t.Fatal("no email sent")
+	parts := strings.Split(strings.TrimPrefix(strings.SplitN(pending, ";", 2)[0], "portal_signin="), ".")
+	to, _ := url.Parse(start.Header().Get("Location"))
+	if to.Query().Get("state") != parts[0] || f.microsoft.pending[parts[0]] != [2]string{parts[1], parts[2]} {
+		t.Fatal("the state, nonce and verifier must be those in the cookie")
 	}
-	otp := regexp.MustCompile(`OTP is (\d{6})\.`).FindStringSubmatch(f.mail[0])[1]
-	if !strings.HasPrefix(f.mail[0], `{"from":"Portal <portal@example.test>","to":["admin@example.test"],"subject":"Sun Siyam portal password reset","text":"Your password reset OTP is `) {
-		t.Fatalf("email: %s", f.mail[0])
+	expect(t, f.request("POST", "/api/auth/microsoft", "", nil), 405, "Method not allowed")
+
+	// Refused: no pending sign-in in this browser, another state, a cancelled sign-in, or a
+	// code Microsoft does not accept. The pending sign-in is cleared each time.
+	callback := "/api/auth/microsoft/callback?code=admin&state=" + parts[0]
+	cookie := map[string]string{"Cookie": strings.SplitN(pending, ";", 2)[0]}
+	for name, c := range map[string]struct {
+		target string
+		header map[string]string
+	}{
+		"no cookie":   {callback, nil},
+		"other state": {"/api/auth/microsoft/callback?code=admin&state=" + strings.Repeat("0", 64), cookie},
+		"cancelled":   {callback + "&error=access_denied", cookie},
+		"no code":     {"/api/auth/microsoft/callback?state=" + parts[0], cookie},
+		"bad cookie":  {callback, map[string]string{"Cookie": "portal_signin=" + parts[0]}},
+	} {
+		rec := f.request("GET", c.target, "", c.header)
+		if rec.Code != 303 || rec.Header().Get("Location") != "/?signin=failed" || sessionFrom(rec) != "" ||
+			rec.Header().Get("Set-Cookie") != "portal_signin=; HttpOnly; SameSite=Lax; Path=/api/auth/microsoft; Max-Age=0" {
+			t.Errorf("%s: %d %q %v", name, rec.Code, rec.Header().Get("Location"), rec.Header().Values("Set-Cookie"))
+		}
 	}
-	expect(t, f.post("reset-finish", `{"challenge":"`+challenge+`","code":"000000","password":"Fictional-New-Pass-1"}`, ""), 400, "Invalid or expired OTP")
-	expect(t, f.post("reset-finish", `{"challenge":"`+challenge+`","code":"`+otp+`","password":"short"}`, ""), 503,
-		"Portal setup incomplete. Check database and environment configuration.")
-	rec = f.post("reset-finish", `{"challenge":"`+challenge+`","code":"`+otp+`","password":"Fictional-New-Pass-1"}`, "")
-	if rec.Code != 200 || rec.Body.String() != `{"ok":true}` {
-		t.Fatalf("reset-finish: %d %s", rec.Code, rec.Body.String())
+	if rec := f.microsoftSignIn("unknown"); rec.Header().Get("Location") != "/?signin=failed" {
+		t.Fatalf("code Microsoft refuses: %q", rec.Header().Get("Location"))
 	}
+	// An account of the tenant without a portal user.
+	f.microsoft.accounts["stranger"] = auth.MicrosoftIdentity{ObjectID: "oid-stranger", Username: "stranger@example.test"}
+	if rec := f.microsoftSignIn("stranger"); rec.Header().Get("Location") != "/?signin=not-registered" || sessionFrom(rec) != "" {
+		t.Fatalf("stranger: %q", rec.Header().Get("Location"))
+	}
+
+	// The Admin, matched by email: the account is linked, the sign-in audited, and details of
+	// the retired password sign-in removed.
 	s := f.store.load()
-	if !auth.PasswordOK("Fictional-New-Pass-1", s.Users[0].PasswordHash) || *s.Audit[len(s.Audit)-1].Action != "Password reset" {
-		t.Fatal("password not reset or not audited")
+	s.Users[0].PasswordHash, s.Users[0].TOTPSecret = domain.Ptr("legacy"), domain.Ptr("legacy")
+	f.store.save(s)
+	admin := f.signIn("admin")
+	expect(t, f.get("state", admin), 200, "")
+	s = f.store.load()
+	last := s.Audit[len(s.Audit)-1]
+	if s.Users[0].Extra["microsoftId"] != "oid-admin" || s.Users[0].PasswordHash != nil || s.Users[0].TOTPSecret != nil ||
+		*last.Action != "Signed in with Microsoft" || *last.Detail != "Microsoft account admin@example.test" || *last.Entity != "initial-admin" {
+		t.Fatalf("after sign-in: %s %s", domain.Marshal(s.Users[0]), domain.Marshal(last))
 	}
-	expect(t, f.post("reset-finish", `{"challenge":"`+challenge+`","code":"`+otp+`","password":"Fictional-New-Pass-2"}`, ""), 400, "Invalid or expired OTP")
-	f.mailOK = false
-	expect(t, f.post("reset-start", `{"email":"admin@example.test"}`, ""), 400, "Unable to send reset email")
+	// A linked account is recognised by its id, even after its user name changes; another
+	// account with the same email is not admitted.
+	f.microsoft.accounts["admin"] = auth.MicrosoftIdentity{ObjectID: "oid-admin", Username: "renamed@example.test"}
+	f.signIn("admin")
+	f.microsoft.accounts["impostor"] = auth.MicrosoftIdentity{ObjectID: "oid-impostor", Username: "admin@example.test"}
+	if rec := f.microsoftSignIn("impostor"); rec.Header().Get("Location") != "/?signin=not-registered" {
+		t.Fatalf("another account with the linked user's email: %q", rec.Header().Get("Location"))
+	}
+
+	// Unavailable when Microsoft rejects the app (an expired client secret), cannot be reached,
+	// or sign-in is not configured.
+	if rec := f.microsoftSignIn("expired-secret"); rec.Header().Get("Location") != "/?signin=unavailable" {
+		t.Fatalf("rejected app: %q", rec.Header().Get("Location"))
+	}
+	f.microsoft.down = true
+	if rec := f.request("GET", "/api/auth/microsoft", "", nil); rec.Code != 303 || rec.Header().Get("Location") != "/?signin=unavailable" {
+		t.Fatalf("outage: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	srv, _ := NewServer(Config{Store: f.store, Rules: domain.NewRules(), Getenv: func(string) string { return "" }}, t.TempDir())
+	for _, path := range []string{"/api/auth/microsoft", callback} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 303 || rec.Header().Get("Location") != "/?signin=unavailable" {
+			t.Fatalf("%s without configuration: %d %q", path, rec.Code, rec.Header().Get("Location"))
+		}
+	}
 }
 
 func ssoLink(email, jti string, now time.Time) string {
@@ -545,32 +622,31 @@ func TestCookieAndQueryParsing(t *testing.T) {
 	}
 }
 
-// A session ends after 15 minutes without activity, and never while the user is active:
+// A session ends after 5 minutes without activity, and never while the user is active:
 // each request the user makes restarts the period; the background refresh does not.
-func TestSessionEndsOnlyAfterFifteenIdleMinutes(t *testing.T) {
+func TestSessionEndsOnlyAfterFiveIdleMinutes(t *testing.T) {
 	f := newFixture(t)
-	var secret string
-	cookie := f.signIn("fictional.admin", adminPassword, &secret)
+	cookie := f.signIn("admin")
 	background := func() *httptest.ResponseRecorder {
 		return f.request("GET", "/api/index?action=state", "", map[string]string{"Cookie": "portal_session=" + cookie, "X-Portal-Background": "1"})
 	}
-	// Active for an hour: a keep-alive every 14 minutes keeps the session.
+	// Active for 20 minutes: a keep-alive every 4 minutes keeps the session.
 	for i := 0; i < 5; i++ {
-		f.now = f.now.Add(14 * time.Minute)
+		f.now = f.now.Add(4 * time.Minute)
 		expect(t, f.post("session", "{}", cookie), 200, "")
 	}
 	// Background refreshes alone do not extend it.
-	f.now = f.now.Add(10 * time.Minute)
+	f.now = f.now.Add(2 * time.Minute)
 	expect(t, background(), 200, "")
-	f.now = f.now.Add(4*time.Minute + 59*time.Second)
+	f.now = f.now.Add(2*time.Minute + 59*time.Second)
 	expect(t, background(), 200, "")
 	f.now = f.now.Add(2 * time.Second)
 	expect(t, background(), 401, "Sign in required")
 	expect(t, f.get("state", cookie), 401, "Sign in required")
 
 	// Signing out after inactivity ends only this browser's session.
-	other := f.signIn("fictional.admin", adminPassword, &secret)
-	this := f.signIn("fictional.admin", adminPassword, &secret)
+	other := f.signIn("admin")
+	this := f.signIn("admin")
 	rec := f.post("end-session", "{}", this)
 	expect(t, rec, 200, "")
 	if !strings.Contains(rec.Header().Get("Set-Cookie"), "Max-Age=0") {

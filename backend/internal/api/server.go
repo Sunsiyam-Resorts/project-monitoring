@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sunsiyam-Resorts/project-monitoring/backend/internal/auth"
 	"github.com/Sunsiyam-Resorts/project-monitoring/backend/internal/domain"
 )
 
@@ -35,14 +36,16 @@ var contentTypes = map[string]string{
 	".ico":   "image/x-icon",
 }
 
-// Server serves the API at /api/index and the built browser app from PublicDir.
+// Server serves the API at /api/index, Microsoft sign-in at /api/auth/microsoft and the
+// built browser app from PublicDir.
 type Server struct {
 	api  *handler
 	root string
 }
 
 // NewServer returns the portal's HTTP handler. publicDir is the built React app
-// (frontend/dist); cfg.Mail, cfg.Now and cfg.Log get defaults when nil.
+// (frontend/dist); cfg.Getenv, cfg.Now and cfg.Log get defaults when nil, and cfg.Microsoft
+// is configured from the environment (auth.MicrosoftFromEnv) when nil.
 func NewServer(cfg Config, publicDir string) (*Server, error) {
 	root, err := filepath.Abs(publicDir)
 	if err != nil {
@@ -54,11 +57,13 @@ func NewServer(cfg Config, publicDir string) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = log.Default()
 	}
-	if cfg.Mail == nil {
-		cfg.Mail = ResendMailer(&http.Client{Timeout: 30 * time.Second})
-	}
 	if cfg.Getenv == nil {
 		cfg.Getenv = os.Getenv
+	}
+	if cfg.Microsoft == nil {
+		if m := auth.MicrosoftFromEnv(cfg.Getenv); m != nil {
+			cfg.Microsoft = m
+		}
 	}
 	return &Server{api: &handler{cfg}, root: root}, nil
 }
@@ -75,6 +80,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(h[0], h[1])
 	}
 	path := pathname(r)
+	switch path {
+	case MicrosoftStartPath:
+		s.api.microsoftStart(w, r)
+		return
+	case MicrosoftCallbackPath:
+		s.api.microsoftCallback(w, r)
+		return
+	}
 	if path == "/api/index" {
 		var body any = domain.Undefined
 		if r.Method == http.MethodPost {

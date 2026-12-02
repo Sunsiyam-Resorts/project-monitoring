@@ -18,6 +18,7 @@ import (
 	"io"
 	"log"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -34,35 +35,57 @@ import (
 )
 
 const (
-	adminPassword = "Fictional-Admin-Pass-1"
-	encryptionKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	ssoSecret     = "fictional-erp-sso-secret-for-tests-0001"
-	pdf           = "JVBERi0xLjQKJcfsj6IKZmljdGlvbmFs"
+	ssoSecret = "fictional-erp-sso-secret-for-tests-0001"
+	pdf       = "JVBERi0xLjQKJcfsj6IKZmljdGlvbmFs"
 )
 
 type portal struct {
-	t     *testing.T
-	srv   *api.Server
-	store *store.Store
-	mail  []string
-	mu    sync.Mutex
+	t         *testing.T
+	srv       *api.Server
+	store     *store.Store
+	microsoft *fakeMicrosoft
+}
+
+// fakeMicrosoft stands in for Microsoft Entra ID: a sign-in for code "<user>" returns the
+// identity registered for that user, once the nonce and PKCE verifier match.
+type fakeMicrosoft struct {
+	mu      sync.Mutex
+	pending map[string][2]string // state -> nonce, verifier
+	users   map[string]auth.MicrosoftIdentity
+}
+
+func (m *fakeMicrosoft) AuthURL(_ context.Context, state, nonce, verifier string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pending[state] = [2]string{nonce, verifier}
+	return "https://login.example.test/authorize?state=" + state, nil
+}
+
+func (m *fakeMicrosoft) Identify(_ context.Context, code, verifier, nonce string) (auth.MicrosoftIdentity, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for state, p := range m.pending {
+		if p == [2]string{nonce, verifier} {
+			delete(m.pending, state)
+			if id, ok := m.users[code]; ok {
+				return id, nil
+			}
+		}
+	}
+	return auth.MicrosoftIdentity{}, fmt.Errorf("fictional Microsoft: invalid sign-in")
 }
 
 func newPortal(t *testing.T, url string, env map[string]string) *portal {
-	p := &portal{t: t}
+	p := &portal{t: t, microsoft: &fakeMicrosoft{pending: map[string][2]string{}, users: map[string]auth.MicrosoftIdentity{
+		"admin": {ObjectID: "fictional-oid-admin", Email: "admin@example.test", Username: "Admin@Example.test"},
+	}}}
 	rules := domain.NewRules()
 	getenv := func(k string) string { return env[k] }
 	p.store = store.New(url, getenv, rules)
 	t.Cleanup(p.store.Close)
 	var err error
 	p.srv, err = api.NewServer(api.Config{
-		Store: p.store, Rules: rules, Getenv: getenv, Log: log.New(io.Discard, "", 0),
-		Mail: func(ctx context.Context, key string, message []byte) (bool, error) {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			p.mail = append(p.mail, string(message))
-			return true, nil
-		},
+		Store: p.store, Rules: rules, Getenv: getenv, Log: log.New(io.Discard, "", 0), Microsoft: p.microsoft,
 	}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -86,11 +109,16 @@ func (r response) json(t *testing.T) map[string]any {
 }
 
 func (p *portal) call(method, query, body, cookie string, header ...string) response {
+	return p.fetch(method, "/api/index?"+query, body, cookie, header...)
+}
+
+func (p *portal) fetch(method, target, body, cookie string, header ...string) response {
+	query := target[strings.IndexByte(target, '?')+1:]
 	var rd io.Reader
 	if body != "" {
 		rd = strings.NewReader(body)
 	}
-	req := httptest.NewRequest(method, "/api/index?"+query, rd)
+	req := httptest.NewRequest(method, target, rd)
 	if query == "action=config" {
 		req.RemoteAddr = "127.0.0.1:40000" // config answers only the container's own health check
 	}
@@ -120,6 +148,22 @@ func (p *portal) want(r response, code int, errorMessage string) response {
 }
 
 var sessionCookie = regexp.MustCompile(`^portal_session=([a-f0-9]{64}); HttpOnly; SameSite=Strict; Path=/$`)
+
+// signIn signs in with (fictional) Microsoft as the account for code and returns the
+// session cookie ("" when refused) and where the browser was sent.
+func (p *portal) signIn(code string) (cookie, location string) {
+	p.t.Helper()
+	start := p.want(p.fetch("GET", "/api/auth/microsoft", "", ""), 303, "")
+	pending := strings.SplitN(start.header["Set-Cookie"][0], ";", 2)[0]
+	to, _ := url.Parse(start.header["Location"][0])
+	r := p.want(p.fetch("GET", "/api/auth/microsoft/callback?code="+code+"&state="+to.Query().Get("state"), "", "", "Cookie", pending), 303, "")
+	for _, c := range r.header["Set-Cookie"] {
+		if m := sessionCookie.FindStringSubmatch(c); m != nil {
+			return m[1], r.header["Location"][0]
+		}
+	}
+	return "", r.header["Location"][0]
+}
 
 func (p *portal) command(cookie, cmd string) response {
 	p.t.Helper()
@@ -151,16 +195,10 @@ func TestPostgreSQLIntegration(t *testing.T) {
 	// Without the initial Admin variables the portal reports incomplete setup.
 	bare := newPortal(t, url, map[string]string{})
 	bare.want(bare.call("GET", "action=state", "", ""), 503, "Portal setup incomplete. Check database and environment configuration.")
-	short := newPortal(t, url, map[string]string{"ADMIN_EMAIL": "admin@example.test", "ADMIN_PASSWORD": "short"})
-	short.want(short.call("GET", "action=state", "", ""), 503, "Portal setup incomplete. Check database and environment configuration.")
 
-	env := map[string]string{
-		"ADMIN_USERNAME": "fictional.admin", "ADMIN_EMAIL": "Admin@Example.test", "ADMIN_PASSWORD": adminPassword,
-		"AUTH_ENCRYPTION_KEY": encryptionKey, "ERP_SSO_SECRET": ssoSecret,
-		"RESEND_API_KEY": "re_fictional", "MAIL_FROM": "Portal <portal@example.test>",
-	}
+	env := map[string]string{"ADMIN_USERNAME": "fictional.admin", "ADMIN_EMAIL": "Admin@Example.test", "ERP_SSO_SECRET": ssoSecret}
 	p := newPortal(t, url, env)
-	if r := p.call("GET", "action=config", "", ""); r.body != `{"configured":true,"demo":false,"emailReset":true}` {
+	if r := p.call("GET", "action=config", "", ""); r.body != `{"configured":true,"demo":false,"microsoft":true}` {
 		t.Fatalf("config: %s", r.body)
 	}
 
@@ -175,35 +213,28 @@ func TestPostgreSQLIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := s.Users[0]
-	if *admin.ID != "initial-admin" || *admin.Username != "fictional.admin" || *admin.Email != "Admin@Example.test" ||
-		admin.Extra["team"] != "" || !auth.PasswordOK(adminPassword, admin.PasswordHash) || *s.Version != 3 || len(s.Currencies) != 2 {
+	if *admin.ID != "initial-admin" || *admin.Username != "fictional.admin" || *admin.Email != "admin@example.test" ||
+		admin.Extra["team"] != "" || admin.PasswordHash != nil || *s.Version != 3 || len(s.Currencies) != 2 {
 		t.Fatalf("initial workspace: %s", raw)
 	}
 
-	// Password sign-in enrols the authenticator, then requires it.
-	p.want(p.call("POST", "action=login", `{"username":"fictional.admin","password":"wrong"}`, ""), 400, "Invalid username or password")
-	login := p.want(p.call("POST", "action=login", `{"username":"Fictional.Admin","password":"`+adminPassword+`"}`, ""), 200, "").json(t)
-	if login["enroll"] != true || !strings.HasPrefix(login["qrCode"].(string), "data:image/png;base64,") {
-		t.Fatalf("login: %v", login)
+	// Microsoft sign-in admits the Admin by email and links the Microsoft account.
+	if c, location := p.signIn("nobody"); c != "" || location != "/?signin=failed" {
+		t.Fatalf("unknown Microsoft sign-in: %q %q", c, location)
 	}
-	secret := login["secret"].(string)
-	code := auth.TOTP(secret, time.Now().UnixMilli())
-	r := p.want(p.call("POST", "action=verify", `{"challenge":"`+login["challenge"].(string)+`","code":"`+code+`"}`, ""), 200, "")
-	m := sessionCookie.FindStringSubmatch(r.header["Set-Cookie"][0])
-	if m == nil {
-		t.Fatalf("cookie: %v", r.header["Set-Cookie"])
+	cookie, location := p.signIn("admin")
+	if cookie == "" || location != "/" {
+		t.Fatalf("Microsoft sign-in: %q", location)
 	}
-	cookie := m[1]
-	var sessions, challenges int
-	db.QueryRow(ctx, "SELECT count(*) FROM portal_sessions WHERE token=$1 AND user_id='initial-admin' AND expires > now() + interval '14 minutes' AND expires <= now() + interval '15 minutes'", auth.Hash(cookie)).Scan(&sessions)
-	db.QueryRow(ctx, "SELECT count(*) FROM portal_challenges").Scan(&challenges)
-	if sessions != 1 || challenges != 0 {
-		t.Fatalf("after verify: %d sessions, %d challenges", sessions, challenges)
+	var sessions int
+	db.QueryRow(ctx, "SELECT count(*) FROM portal_sessions WHERE token=$1 AND user_id='initial-admin' AND expires > now() + interval '4 minutes' AND expires <= now() + interval '5 minutes'", auth.Hash(cookie)).Scan(&sessions)
+	if sessions != 1 {
+		t.Fatalf("after sign-in: %d sessions", sessions)
 	}
 	db.QueryRow(ctx, "SELECT data FROM portal_state WHERE id=1").Scan(&raw)
 	s, _ = domain.DecodeState(raw)
-	if got, err := auth.Decrypt(encryptionKey, *s.Users[0].TOTPSecret); err != nil || got != secret || *s.Users[0].LastTOTP != code {
-		t.Fatal("authenticator not stored encrypted")
+	if s.Users[0].Extra["microsoftId"] != "fictional-oid-admin" || *s.Audit[len(s.Audit)-1].Action != "Signed in with Microsoft" {
+		t.Fatal("Microsoft account not linked or sign-in not audited")
 	}
 
 	// State, master data, an order with a supporting PDF, and the file download.
@@ -225,7 +256,7 @@ func TestPostgreSQLIntegration(t *testing.T) {
 			`","supplierId":"` + *s.Suppliers[0].ID + `","currency":"USD","total":100,"po":"` + po + `","description":"Fictional works","allocations":[{"categoryId":"cat-1","amount":100}],` +
 			`"files":[{"name":"quote.pdf","type":"application/pdf","data":"` + pdf + `"}],"payment":{"percent":"50"}}}`
 	}
-	r = p.command(cookie, order("PO-1"))
+	r := p.command(cookie, order("PO-1"))
 	if strings.Contains(r.body, pdf) {
 		t.Fatal("PDF contents in the state response")
 	}
@@ -281,7 +312,7 @@ func TestPostgreSQLIntegration(t *testing.T) {
 		t.Fatalf("ended session row: %q %v", ended, ordered)
 	}
 
-	// Email OTP reset: new password, sessions revoked, audited; the authenticator stays.
+	// ERP single sign-on: each link works once, for an active user's email.
 	sso := ssoToken("admin@example.test", "fictional-jti-1")
 	r = p.want(p.call("GET", "action=sso&token="+sso, "", ""), 303, "")
 	if r.header["Location"][0] != "/" {
@@ -295,39 +326,24 @@ func TestPostgreSQLIntegration(t *testing.T) {
 	if r := p.call("GET", "action=sso&token="+ssoToken("nobody@example.test", "fictional-jti-2"), "", ""); r.header["Location"][0] != "/?sso=failed" {
 		t.Fatal("ERP sign-in for an unknown email must fail")
 	}
-	reset := p.want(p.call("POST", "action=reset-start", `{"email":"ADMIN@example.test"}`, ""), 200, "").json(t)
-	otp := regexp.MustCompile(`OTP is (\d{6})\.`).FindStringSubmatch(p.mail[0])[1]
-	p.want(p.call("POST", "action=reset-finish", `{"challenge":"`+reset["challenge"].(string)+`","code":"`+otp+`","password":"Fictional-New-Pass-2"}`, ""), 200, "")
-	p.want(p.call("GET", "action=state", "", ssoCookie), 401, "Sign in required")
-	db.QueryRow(ctx, "SELECT ended FROM portal_sessions WHERE token=$1", auth.Hash(ssoCookie)).Scan(&ended)
-	if ended != store.SessionPasswordReset {
-		t.Fatalf("reset session row: %q", ended)
-	}
-	s = state()
-	last := s.Audit[len(s.Audit)-1]
-	if *last.Action != "Password reset" || s.Users[0].TOTPSecret == nil || !auth.PasswordOK("Fictional-New-Pass-2", s.Users[0].PasswordHash) {
-		t.Fatalf("after reset: %s", domain.Marshal(last))
-	}
-	login = p.want(p.call("POST", "action=login", `{"username":"fictional.admin","password":"Fictional-New-Pass-2"}`, ""), 200, "").json(t)
-	if login["enroll"] != nil {
-		t.Fatal("reset must keep the authenticator")
-	}
-	next := auth.TOTP(secret, time.Now().UnixMilli()+30000) // the adjacent interval is accepted
-	p.want(p.call("POST", "action=verify", `{"challenge":"`+login["challenge"].(string)+`","code":"`+next+`"}`, ""), 200, "")
 
-	// Throttling: 15 attempts per action and address within 15 minutes.
-	for i := 0; i < 12; i++ { // 3 login attempts above came from the same address
-		p.call("POST", "action=login", `{"username":"nobody","password":"x"}`, "")
+	// Throttling: 15 ERP sign-in attempts per address within 15 minutes.
+	for i := 0; i < 12; i++ { // 3 attempts above came from the same address
+		p.call("GET", "action=sso&token=x", "", "")
 	}
-	p.want(p.call("POST", "action=login", `{"username":"nobody","password":"x"}`, ""), 400, "Too many attempts. Try again in 15 minutes.")
-	p.want(p.call("POST", "action=login", `{"username":"nobody","password":"x"}`, "", "CF-Connecting-IP", "203.0.113.9"), 400, "Invalid username or password")
+	p.want(p.call("GET", "action=sso&token="+ssoToken("admin@example.test", "fictional-jti-3"), "", ""), 400, "Too many attempts. Try again in 15 minutes.")
+	if r := p.call("GET", "action=sso&token="+ssoToken("admin@example.test", "fictional-jti-4"), "", "", "CF-Connecting-IP", "203.0.113.9"); r.header["Location"][0] != "/" {
+		t.Fatal("another address must not be throttled")
+	}
 	var attempts int
-	db.QueryRow(ctx, "SELECT attempts FROM portal_throttle WHERE key='login:192.0.2.1'").Scan(&attempts)
+	db.QueryRow(ctx, "SELECT attempts FROM portal_throttle WHERE key='sso:192.0.2.1'").Scan(&attempts)
 	if attempts != 16 {
 		t.Fatalf("throttle attempts %d", attempts)
 	}
 	db.Exec(ctx, "UPDATE portal_throttle SET expires=now()-interval '1 second'")
-	p.want(p.call("POST", "action=login", `{"username":"nobody","password":"x"}`, ""), 400, "Invalid username or password")
+	if r := p.call("GET", "action=sso&token="+ssoToken("admin@example.test", "fictional-jti-5"), "", ""); r.header["Location"][0] != "/" {
+		t.Fatal("the throttle window must expire")
+	}
 
 	// Every stored workspace round-trips through the typed records.
 	db.QueryRow(ctx, "SELECT data FROM portal_state WHERE id=1").Scan(&raw)

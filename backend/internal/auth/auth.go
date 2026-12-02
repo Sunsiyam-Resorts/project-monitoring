@@ -1,203 +1,24 @@
-// Package auth holds the authentication primitives: salted scrypt password hashes,
-// authenticator (TOTP) codes, AES-256-GCM encryption of authenticator secrets, and
-// verification of ERP single sign-on tokens. It is a port of lib/auth.mjs; values
-// produced by the Node.js version (stored hashes, encrypted secrets, ERP tokens)
-// verify here unchanged.
+// Package auth holds the sign-in primitives: Microsoft Entra ID sign-in (microsoft.go),
+// verification of ERP single sign-on tokens, and the hash used for stored tokens. ERP
+// tokens signed by the Node.js version verify here unchanged.
 package auth
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
 	"strings"
-	"unicode/utf16"
-
-	"golang.org/x/crypto/scrypt"
 
 	"github.com/Sunsiyam-Resorts/project-monitoring/backend/internal/domain"
 )
 
-// Hash is the SHA-256 hex digest used for session, challenge and OTP tokens.
+// Hash is the SHA-256 hex digest used for stored session and challenge tokens.
 func Hash(v string) string {
 	sum := sha256.Sum256([]byte(v))
 	return hex.EncodeToString(sum[:])
-}
-
-// ErrPasswordLength is the message the portal shows for an unacceptable password.
-var ErrPasswordLength = errors.New("Password must be 12–256 characters")
-
-func jsLength(s string) int { return len(utf16.Encode([]rune(s))) }
-
-// scrypt parameters of Node's crypto.scryptSync defaults (N=16384, r=8, p=1), 64 bytes.
-func derive(password, salt string) []byte {
-	key, err := scrypt.Key([]byte(password), []byte(salt), 16384, 8, 1, 64)
-	if err != nil {
-		panic(err)
-	}
-	return key
-}
-
-// PasswordHash returns "salt:hash" with a random 16-byte hex salt. password must be a
-// string of 12–256 characters (JavaScript length), as in the Node version.
-func PasswordHash(password any) (string, error) {
-	p, ok := password.(string)
-	if !ok || jsLength(p) < 12 || jsLength(p) > 256 {
-		return "", ErrPasswordLength
-	}
-	salt := make([]byte, 16)
-	rand.Read(salt)
-	s := hex.EncodeToString(salt)
-	return s + ":" + hex.EncodeToString(derive(p, s)), nil
-}
-
-// PasswordOK checks password against an encoded "salt:hash".
-func PasswordOK(password string, encoded *string) bool {
-	if encoded == nil {
-		return false
-	}
-	parts := strings.Split(*encoded, ":")
-	if len(parts) < 2 {
-		return false
-	}
-	want := nodeHex(parts[1])
-	got := derive(password, parts[0])
-	return len(want) == len(got) && subtle.ConstantTimeCompare(got, want) == 1
-}
-
-// nodeHex decodes like Buffer.from(s, "hex"): pairs up to the first invalid one.
-func nodeHex(s string) []byte {
-	var out []byte
-	for i := 0; i+1 < len(s); i += 2 {
-		b, err := hex.DecodeString(s[i : i+2])
-		if err != nil {
-			break
-		}
-		out = append(out, b[0])
-	}
-	return out
-}
-
-const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-
-// Secret returns a new random authenticator key: 20 bytes in base32 (32 characters).
-func Secret() string {
-	b := make([]byte, 20)
-	rand.Read(b)
-	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b)
-}
-
-// decodeSecret is the Node version's base32 decoder, including its 32-bit arithmetic
-// for characters outside the alphabet.
-func decodeSecret(s string) []byte {
-	var value int32
-	bits := 0
-	var out []byte
-	for _, c := range s {
-		value = value<<5 | int32(strings.IndexRune(alphabet, c))
-		bits += 5
-		if bits >= 8 {
-			out = append(out, byte(uint32(value)>>(bits-8)))
-			bits -= 8
-		}
-	}
-	return out
-}
-
-// TOTP returns the six-digit RFC 6238 (SHA-1, 30 s) code for key at timeMs.
-func TOTP(key string, timeMs int64) string {
-	var counter [8]byte
-	binary.BigEndian.PutUint64(counter[:], uint64(math.Floor(float64(timeMs)/30000)))
-	mac := hmac.New(sha1.New, decodeSecret(key))
-	mac.Write(counter[:])
-	h := mac.Sum(nil)
-	off := h[19] & 15
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(h[off:])&0x7fffffff)%1000000)
-}
-
-// TOTPOK accepts the code for the current or an adjacent 30-second interval.
-func TOTPOK(key, code string, timeMs int64) bool {
-	if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
-		return false
-	}
-	ok := false
-	for _, d := range []int64{-30000, 0, 30000} {
-		ok = subtle.ConstantTimeCompare([]byte(TOTP(key, timeMs+d)), []byte(code)) == 1 || ok
-	}
-	return ok
-}
-
-// ErrKeyMissing is returned when AUTH_ENCRYPTION_KEY is not 64 hexadecimal characters.
-var ErrKeyMissing = errors.New("AUTH_ENCRYPTION_KEY must be configured")
-
-// ErrAuthentication is Node's message when decryption fails authentication.
-var ErrAuthentication = errors.New("Unsupported state or unable to authenticate data")
-
-func encryptionKey(k string) ([]byte, error) {
-	if len(k) != 64 {
-		return nil, ErrKeyMissing
-	}
-	b, err := hex.DecodeString(k)
-	if err != nil {
-		return nil, ErrKeyMissing
-	}
-	return b, nil
-}
-
-// Encrypt seals v with AES-256-GCM under the hex key: "iv:tag:ciphertext" in hex.
-func Encrypt(key, v string) (string, error) {
-	k, err := encryptionKey(key)
-	if err != nil {
-		return "", err
-	}
-	block, _ := aes.NewCipher(k)
-	gcm, _ := cipher.NewGCM(block)
-	iv := make([]byte, 12)
-	rand.Read(iv)
-	sealed := gcm.Seal(nil, iv, []byte(v), nil)
-	data, tag := sealed[:len(sealed)-16], sealed[len(sealed)-16:]
-	return hex.EncodeToString(iv) + ":" + hex.EncodeToString(tag) + ":" + hex.EncodeToString(data), nil
-}
-
-// Decrypt opens a value produced by Encrypt (or by the Node version).
-func Decrypt(key, v string) (string, error) {
-	k, err := encryptionKey(key)
-	if err != nil {
-		return "", err
-	}
-	parts := strings.Split(v, ":")
-	if len(parts) < 3 {
-		return "", ErrAuthentication
-	}
-	iv, tag, data := nodeHex(parts[0]), nodeHex(parts[1]), nodeHex(parts[2])
-	block, _ := aes.NewCipher(k)
-	var gcm cipher.AEAD
-	switch {
-	case len(iv) == 12 && len(tag) >= 12 && len(tag) <= 16:
-		gcm, err = cipher.NewGCMWithTagSize(block, len(tag))
-	case len(iv) > 0 && len(tag) == 16:
-		gcm, err = cipher.NewGCMWithNonceSize(block, len(iv))
-	default:
-		return "", ErrAuthentication
-	}
-	if err != nil {
-		return "", ErrAuthentication
-	}
-	plain, err := gcm.Open(nil, iv, append(data, tag...), nil)
-	if err != nil {
-		return "", ErrAuthentication
-	}
-	return string(plain), nil
 }
 
 // ErrSSONotConfigured is returned when ERP_SSO_SECRET is missing or shorter than 32 bytes.

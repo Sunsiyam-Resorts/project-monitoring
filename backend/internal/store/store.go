@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,25 +15,15 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/Sunsiyam-Resorts/project-monitoring/backend/internal/auth"
 	"github.com/Sunsiyam-Resorts/project-monitoring/backend/internal/domain"
 )
 
-// Tx is what a transaction offers besides the workspace: the session, challenge and
-// throttle tables, with the same statements the Node.js portal used.
+// Tx is what a transaction offers besides the workspace: the session and challenge
+// tables, with the same statements the Node.js portal used.
 type Tx interface {
-	// AddChallenge stores a ten-minute challenge (JSON data) under the hash of its token.
-	AddChallenge(ctx context.Context, tokenHash string, data []byte) error
-	// AddChallengeOnce is AddChallenge that reports false when the hash already exists.
+	// AddChallengeOnce stores a ten-minute challenge (JSON data) under the hash of its
+	// token, and reports false when the hash already exists (a used ERP sign-in link).
 	AddChallengeOnce(ctx context.Context, tokenHash string, data []byte) (bool, error)
-	// Challenge returns the data of an unexpired challenge, locked for update, or
-	// domain.Undefined when there is none.
-	Challenge(ctx context.Context, tokenHash string) (any, error)
-	DeleteChallenge(ctx context.Context, tokenHash string) error
-	// DeleteUserChallenges deletes every challenge of the user.
-	DeleteUserChallenges(ctx context.Context, userID any) error
-	// DeleteChallengeAndUserChallenges deletes the challenge and every challenge of the user.
-	DeleteChallengeAndUserChallenges(ctx context.Context, tokenHash string, userID any) error
 	// AddSession stores a session under the hash of its token. It expires after
 	// SessionIdleMinutes without activity.
 	AddSession(ctx context.Context, tokenHash string, userID any) error
@@ -46,20 +37,19 @@ type Tx interface {
 }
 
 // SessionIdleMinutes is how long a session lasts without activity: a user is signed out
-// after 15 minutes of inactivity, and never while active. Each portal_sessions row records
+// after 5 minutes of inactivity, and never while active. Each portal_sessions row records
 // when the session started (created), when the user was last active (last_active) and, once
-// it has ended early, why (ended: SessionSignedOut, SessionInactive, SessionPasswordReset or
-// SessionUserChanged). A row past its expiry with no reason ended on the server after
+// it has ended early, why (ended: SessionSignedOut, SessionInactive or SessionUserChanged;
+// rows from before Microsoft sign-in may also say "password reset"). A row past its expiry with no reason ended on the server after
 // inactivity. Every request the user makes, and the browser's keep-alive while the user is
 // active, renews the session.
-const SessionIdleMinutes = 15
+const SessionIdleMinutes = 5
 
 // Why a session ended early, recorded in portal_sessions.ended.
 const (
-	SessionSignedOut     = "signed out"
-	SessionInactive      = "inactive in the browser"
-	SessionPasswordReset = "password reset"
-	SessionUserChanged   = "sign-in details changed by an Admin"
+	SessionSignedOut   = "signed out"
+	SessionInactive    = "inactive in the browser"
+	SessionUserChanged = "sign-in details changed by an Admin"
 )
 
 // UnavailableError is a failure to reach or use the database, other than an error
@@ -85,7 +75,7 @@ func dbErr(err error) error {
 var ErrTooManyAttempts = errors.New("Too many attempts. Try again in 15 minutes.")
 
 // ErrAdminNotConfigured is returned when the initial Admin variables are missing.
-var ErrAdminNotConfigured = errors.New("Initial admin email and password must be configured")
+var ErrAdminNotConfigured = errors.New("Initial admin email must be configured")
 
 // Store is the PostgreSQL storage. It creates its tables and the initial workspace on
 // first use.
@@ -101,7 +91,7 @@ type Store struct {
 }
 
 // New returns a store for databaseURL. getenv supplies the initial Admin variables
-// (ADMIN_USERNAME, ADMIN_EMAIL, ADMIN_PASSWORD).
+// (ADMIN_USERNAME, ADMIN_EMAIL: the email of the Admin's Microsoft account).
 func New(databaseURL string, getenv func(string) string, rules *domain.Rules) *Store {
 	return &Store{url: databaseURL, getenv: getenv, rules: rules, now: time.Now}
 }
@@ -155,22 +145,18 @@ func (s *Store) init(ctx context.Context) error {
 		return dbErr(err)
 	}
 	state := domain.EmptyState()
-	email, password := s.getenv("ADMIN_EMAIL"), s.getenv("ADMIN_PASSWORD")
-	if email == "" || password == "" {
+	email := strings.ToLower(strings.TrimSpace(s.getenv("ADMIN_EMAIL")))
+	if email == "" {
 		return ErrAdminNotConfigured
 	}
 	username := s.getenv("ADMIN_USERNAME")
 	if username == "" {
 		username = "abuney"
 	}
-	hash, err := auth.PasswordHash(password)
-	if err != nil {
-		return err
-	}
 	admin := &domain.User{
 		ID: domain.Ptr("initial-admin"), Name: domain.Ptr("Administrator"), Username: &username, Email: &email,
 		Role: domain.Ptr("Admin"), Companies: []string{}, GroupAccess: domain.Ptr(true), Active: domain.Ptr(true),
-		PasswordHash: &hash, Extra: domain.Extra{"team": ""},
+		Extra: domain.Extra{"team": ""},
 	}
 	state.Users = append(state.Users, admin)
 	if _, err := pool.Exec(ctx, "INSERT INTO portal_state(id,data) VALUES(1,$1) ON CONFLICT DO NOTHING", domain.EncodeState(state)); err != nil {
@@ -245,41 +231,9 @@ func param(v any) any {
 	return domain.String(v)
 }
 
-func (t pgTx) AddChallenge(ctx context.Context, tokenHash string, data []byte) error {
-	_, err := t.tx.Exec(ctx, "INSERT INTO portal_challenges(token,data,expires) VALUES($1,$2,now()+interval '10 minutes')", tokenHash, data)
-	return dbErr(err)
-}
-
 func (t pgTx) AddChallengeOnce(ctx context.Context, tokenHash string, data []byte) (bool, error) {
 	tag, err := t.tx.Exec(ctx, "INSERT INTO portal_challenges(token,data,expires) VALUES($1,$2,now()+interval '10 minutes') ON CONFLICT DO NOTHING", tokenHash, data)
 	return tag.RowsAffected() > 0, dbErr(err)
-}
-
-func (t pgTx) Challenge(ctx context.Context, tokenHash string) (any, error) {
-	var data []byte
-	err := t.tx.QueryRow(ctx, "SELECT data FROM portal_challenges WHERE token=$1 AND expires>now() FOR UPDATE", tokenHash).Scan(&data)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Undefined, nil
-	}
-	if err != nil {
-		return nil, dbErr(err)
-	}
-	return domain.ParseJSON(data)
-}
-
-func (t pgTx) DeleteChallenge(ctx context.Context, tokenHash string) error {
-	_, err := t.tx.Exec(ctx, "DELETE FROM portal_challenges WHERE token=$1", tokenHash)
-	return dbErr(err)
-}
-
-func (t pgTx) DeleteUserChallenges(ctx context.Context, userID any) error {
-	_, err := t.tx.Exec(ctx, "DELETE FROM portal_challenges WHERE data->>'userId'=$1", param(userID))
-	return dbErr(err)
-}
-
-func (t pgTx) DeleteChallengeAndUserChallenges(ctx context.Context, tokenHash string, userID any) error {
-	_, err := t.tx.Exec(ctx, "DELETE FROM portal_challenges WHERE token=$1 OR data->>'userId'=$2", tokenHash, param(userID))
-	return dbErr(err)
 }
 
 func (t pgTx) AddSession(ctx context.Context, tokenHash string, userID any) error {

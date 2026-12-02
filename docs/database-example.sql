@@ -25,15 +25,15 @@ CREATE TABLE IF NOT EXISTS portal_sessions (
     expires timestamptz NOT NULL
 );
 
--- Short-lived sign-in, authenticator enrollment and email-reset challenges.
--- token and reset OTPs are hashed; pending TOTP secrets are encrypted.
+-- Used ERP sign-in links, kept for ten minutes so each link works only once.
+-- token is a hash of the link's token.
 CREATE TABLE IF NOT EXISTS portal_challenges (
     token text PRIMARY KEY,
     data jsonb NOT NULL,
     expires timestamptz NOT NULL
 );
 
--- Authentication attempts are throttled in a 15-minute window per key.
+-- ERP sign-in attempts are throttled in a 15-minute window per key.
 CREATE TABLE IF NOT EXISTS portal_throttle (
     key text PRIMARY KEY,
     attempts integer NOT NULL,

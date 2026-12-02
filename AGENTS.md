@@ -8,7 +8,7 @@ Read `docs/SPECIFICATION.md` before changes. Main requests are unapproved parent
 
 # Structure
 
-The Go backend in `backend/` serves the API and the built React frontend from `frontend/`, and holds the authoritative workflow rules (`backend/internal/domain`). The frontend keeps a JavaScript copy of the same rules (`frontend/src/domain`) for the browser-only demo and on-screen figures. Change both copies together: after changing `frontend/src/domain`, run `npm run traces` in `frontend/` and make `go test ./...` in `backend/` pass, which replays the recorded JavaScript behaviour against Go.
+The Go backend in `backend/` serves the API and the built React frontend from `frontend/`, and holds the authoritative workflow rules (`backend/internal/domain`). The frontend is strict TypeScript (`.ts`/`.tsx` in `frontend/src`, `frontend/tests` and `frontend/scripts`) and keeps a TypeScript copy of the same rules (`frontend/src/domain/*.ts`; the data model types are in `frontend/src/domain/types.ts`) for the browser-only demo and on-screen figures. Change both copies together: after changing `frontend/src/domain`, run `npm run traces` in `frontend/` (Node 22.18 or later) and make `go test ./...` in `backend/` pass, which replays the recorded TypeScript behaviour against Go.
 
 # Interface components
 
@@ -17,12 +17,12 @@ The frontend UI is built only from shadcn/ui components (Tailwind CSS, Radix, Lu
 - **Theme:** `frontend/src/styles/globals.css` holds the Light and Dark tokens.
 - **Before writing UI:** use the shadcn component when one exists. **Do not create a custom component when shadcn provides one.**
 - **Missing components:** add them with `npx shadcn add <name>` in `frontend/`. Then fix any `import { cn } from "cn"` to `@/lib/utils`, remove a stray `cn` package, and restyle the component to the theme in `components/ui/`.
-- **Compositions:** app building blocks (page headers, status badges, form fields, record-dialog sections) are compositions of shadcn components in `frontend/src/components/ui.jsx` and `frontend/src/components/detail.jsx`. Reuse them before adding new ones.
-- **Styling:** use Tailwind classes and the theme tokens: no new stylesheets, inline colours or hand-drawn icons. Icons come from Lucide via `components/Icon.jsx`.
+- **Compositions:** app building blocks (page headers, status badges, form fields, record-dialog sections) are compositions of shadcn components in `frontend/src/components/ui.tsx` and `frontend/src/components/detail.tsx`. Reuse them before adding new ones.
+- **Styling:** use Tailwind classes and the theme tokens: no new stylesheets, inline colours or hand-drawn icons. Icons come from Lucide via `components/Icon.tsx`.
 
 # Checks
 
-After workflow or UI changes run, in `frontend/`, `npm test` and `npm run build`, and in `backend/`, `go vet ./...` and `go test ./...` (Go 1.25; without a local Go use the `golang:1.25-alpine` Docker image). Never commit secrets or real finance records. Demo data is explicitly fictional and browser-local. Do not describe demo role switching as secure login. Live use requires PostgreSQL, initial Admin environment configuration, mandatory TOTP for password sign-in and email service for password resets. ERP single sign-on deliberately skips the portal password and TOTP (see `docs/SPECIFICATION.md`, Access and login).
+After workflow or UI changes run, in `frontend/`, `npm test`, `npm run typecheck` and `npm run build`, and in `backend/`, `go vet ./...` and `go test ./...` (Go 1.25; without a local Go use the `golang:1.25-alpine` Docker image). Never commit secrets or real finance records. Demo data is explicitly fictional and browser-local. Do not describe demo role switching as secure login. Live use requires PostgreSQL, initial Admin environment configuration and a Microsoft Entra ID app registration for Microsoft sign-in, with MFA enforced by the tenant. ERP single sign-on deliberately skips the portal's Microsoft sign-in (see `docs/SPECIFICATION.md`, Access and login).
 
 # Deployment
 

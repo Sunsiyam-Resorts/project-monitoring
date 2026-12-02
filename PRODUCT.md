@@ -46,19 +46,19 @@ A purpose-built ledger for Sun Siyam's own approval contract, not a generic proc
 - Documents: optional supporting PDFs on parents and payment evidence, required only for documents Finance requests (2 MB combined per upload action); a printable A4 payment request document printed or saved as PDF from the browser.
 - Imports: CSV/XLSX order and payment import for data population.
 - Records are locked exclusively for 10 minutes while open; Admin can unlock (audited).
-- Access: username + password + mandatory TOTP, or ERP single sign-on from the ERP sidebar (skips portal password and TOTP by decision).
+- Access: Sign in with Microsoft (the organisation's Microsoft Entra ID tenant, which enforces MFA) for users an Admin has added in User Manager, or ERP single sign-on from the ERP sidebar (skips the portal's Microsoft sign-in by decision). Sessions end after 5 minutes of inactivity.
 - Hosting: Docker containers (portal image built from the `Dockerfile`: Go backend serving the React frontend; PostgreSQL) on the internal server at 192.168.135.39, served at https://project.ssrsys.com through the server's Cloudflare Tunnel. Source is GitHub `Sunsiyam-Resorts/project-monitoring`.
 
 ## Capabilities and Constraints
 
-- Stack: Vite + React frontend (`frontend/`, JavaScript, no client router), shared stylesheets, Go backend (`backend/`), PostgreSQL. The workflow rules exist in Go (authoritative) and in JavaScript (demo and on-screen figures), kept identical by the parity test. No new packages without reason.
+- Stack: Vite + React frontend (`frontend/`, strict TypeScript, no client router), shared stylesheets, Go backend (`backend/`), PostgreSQL. The workflow rules exist in Go (authoritative) and in TypeScript (`frontend/src/domain`, for the demo and on-screen figures), kept identical by the parity test. No new packages without reason.
 - Preserve sequence, audit, approved budgets, prior revisions, approval history and payment history. Issued references are permanent; counters never reset.
 - Paid records are immutable through the application. No partial settlement of a payment request.
 - Budget overruns warn and instruct to inform Finance; they never block.
 - Duplicate checks: same PO within a company; same invoice under the same supplier across companies.
 - Demo workspace: fictional, browser-local data with a role selector. It must always be labelled as demo and never described as secure login.
 - Terminology is fixed by the approved contract: Company (portal label for property), order / main request (parent), payment request (child), Budget Utilized, Available Budget, Paid, Outstanding Payments, On Hold, Balance Payments Pending, Not received by Finance, My Actions.
-- Project progress is the share of each project's tasks that are Done; the Projects page and each project page show it. Open: recovery policy for a lost authenticator.
+- Project progress is the share of each project's tasks that are Done; the Projects page and each project page show it.
 
 ## Brand Commitments
 

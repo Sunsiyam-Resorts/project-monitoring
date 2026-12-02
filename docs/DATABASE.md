@@ -5,9 +5,9 @@ The live portal uses PostgreSQL through the Go driver pgx (`backend/`). On the s
 ## Initial setup
 
 1. On the server, `compose.yaml` creates the PostgreSQL database and application login from `POSTGRES_PASSWORD`. For local work or another PostgreSQL, create a database and application login yourself; use a TLS-enabled connection URL when the database is on another machine. Pooled connections are supported. The application login needs permission to create and read/write the four tables below in its configured schema.
-2. Configure the variables listed in [DEPLOYMENT.md](DEPLOYMENT.md): `DATABASE_URL`, `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `AUTH_ENCRYPTION_KEY`, `RESEND_API_KEY` and `MAIL_FROM`. For local work, copy `.env.example` to the ignored `.env` file and fill it locally. Keep credentials out of GitHub.
-3. Run the backend locally (see [PORTAL.md](../PORTAL.md)), or start the containers on the server with `docker compose up -d --build`. On the first API request needing storage, the backend's store creates its tables. When no workspace exists, it inserts the initial workspace and Admin using a salted password hash. Keep the bootstrap Admin variables configured on later deployments; changing their values does not update an existing account.
-4. Sign in using the configured Admin account. Choose **Scan QR code** or **Enter setup key** to enroll an authenticator, then verify its six-digit code. Both methods configure the same time-based authenticator. Subsequent sign-ins still require password and authenticator verification.
+2. Register the portal in Microsoft Entra ID and configure the variables listed in [DEPLOYMENT.md](DEPLOYMENT.md): `DATABASE_URL`, `ADMIN_USERNAME`, `ADMIN_EMAIL` (the email of the first Admin's Microsoft account), `MICROSOFT_TENANT_ID`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` and `PUBLIC_URL`. For local work, copy `.env.example` to the ignored `.env` file and fill it locally. Keep credentials out of GitHub.
+3. Run the backend locally (see [PORTAL.md](../PORTAL.md)), or start the containers on the server with `docker compose up -d --build`. On the first API request needing storage, the backend's store creates its tables. When no workspace exists, it inserts the initial workspace and the Admin from `ADMIN_USERNAME` and `ADMIN_EMAIL`. Keep the bootstrap Admin variables configured on later deployments; changing their values does not update an existing account.
+4. Choose **Sign in with Microsoft** and sign in with the Microsoft account whose email is `ADMIN_EMAIL`. The first sign-in links that account to the Admin.
 5. Add master data and users through the Admin screens. Run the live acceptance checks in [DEPLOYMENT.md](DEPLOYMENT.md) before using real records.
 
 The optional [database-example.sql](database-example.sql) creates the same tables as the application. It is a schema reference for developers, with commented read-only inspection queries. It contains no sample credentials or finance records. It does not create a database, grant user permissions, provision a provider, or seed an Admin; application bootstrap performs the last step.
@@ -17,9 +17,9 @@ The optional [database-example.sql](database-example.sql) creates the same table
 | Table | Purpose |
 | --- | --- |
 | `portal_state` | One workspace row (`id = 1`) containing the business state as JSONB. |
-| `portal_sessions` | Hashed session tokens, application user IDs and expirations 15 minutes after the last activity. |
-| `portal_challenges` | Hashed challenge tokens and ten-minute enrollment, sign-in and email-reset challenges. |
-| `portal_throttle` | Authentication attempt counts and fifteen-minute windows. |
+| `portal_sessions` | Hashed session tokens, application user IDs and expirations 5 minutes after the last activity. |
+| `portal_challenges` | Hashes of used ERP sign-in links, kept for ten minutes so each link works only once. |
+| `portal_throttle` | ERP sign-in attempt counts and fifteen-minute windows. |
 
 The workspace contains `version`, `companies`, `projects`, `budgets`, `suppliers`, `currencies`, `users`, `orders`, `requests`, `audit`, `locks`, `settings`, `counters` and the legacy `sequence` field. Users and relationships are application records inside JSONB, rather than separate SQL tables with foreign keys.
 
@@ -30,7 +30,7 @@ The workspace contains `version`, `companies`, `projects`, `budgets`, `suppliers
 - `settings` holds reference formats. `counters` preserves independent company/project sequences. Issued references are never regenerated during normal changes.
 - PDF contents are base64 strings inside JSONB in this release. Each upload action has a combined 2 MB limit. Private object storage and normalized tables are future scaling improvements.
 
-`passwordHash` uses salted scrypt. Enrolled TOTP secrets and pending enrollment keys are encrypted with `AUTH_ENCRYPTION_KEY`. QR images are generated inside the application server from the enrollment URI after password verification; no external QR service receives the secret, and QR images are not persisted as documents. Password reset uses emailed OTPs and preserves TOTP enrollment.
+The portal stores no passwords or authenticator secrets. A user record holds `microsoftId`, the object ID of the Microsoft account linked at the user's first Microsoft sign-in; it is never sent to the browser, and changing the user's email removes it. Old `passwordHash`, `totpSecret` and `lastTotp` members from the earlier password sign-in are removed from a user's record at their first Microsoft sign-in.
 
 ## Transactions, access and migrations
 
@@ -40,4 +40,4 @@ Company visibility and role actions are enforced by the API/domain layer. The sc
 
 `migrateState()` performs the additive version-2 migration within the same transaction, preserving existing references, documents, history, budgets, users and audit. The example SQL is not a replacement for application migrations. Do not manually edit workspace JSON or reset counters as a maintenance shortcut.
 
-Use the provider's backups and test restores in an isolated development database before a production migration. Keep database dumps, `.env`, encryption keys, enrollment QR images and real finance records out of GitHub. Retain the encryption key securely: rotating it requires re-encrypting existing authenticator secrets.
+Use the provider's backups and test restores in an isolated development database before a production migration. Keep database dumps, `.env` (including `MICROSOFT_CLIENT_SECRET` and `ERP_SSO_SECRET`) and real finance records out of GitHub.

@@ -2,7 +2,7 @@
 version: 1
 slug: "frontend-src-styles-style-css"
 primary_target: "frontend/src/styles/style.css"
-related_targets: ["frontend/src/components/Shell.jsx"]
+related_targets: ["frontend/src/components/Shell.tsx"]
 ---
 
 Scope: the whole workspace (every page, dialogs, sign-in). Mode: Operate. Desktop-first internal finance staff; phones occasional.

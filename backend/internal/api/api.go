@@ -5,13 +5,11 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"log"
-	"math/big"
 	"net/http"
 	"regexp"
 	"slices"
@@ -31,9 +29,11 @@ type Store interface {
 	Transaction(ctx context.Context, fn func(*domain.State, store.Tx) error) error
 }
 
-// Mailer sends a password-reset email through Resend and reports whether Resend
-// accepted it; an error means the request did not complete.
-type Mailer func(ctx context.Context, apiKey string, message []byte) (accepted bool, err error)
+// MicrosoftSignIn is Microsoft Entra ID sign-in (auth.Microsoft in production).
+type MicrosoftSignIn interface {
+	AuthURL(ctx context.Context, state, nonce, verifier string) (string, error)
+	Identify(ctx context.Context, code, verifier, nonce string) (auth.MicrosoftIdentity, error)
+}
 
 // Config wires the API.
 type Config struct {
@@ -41,8 +41,9 @@ type Config struct {
 	Rules  *domain.Rules
 	Getenv func(string) string // environment, read on each request like process.env
 	Now    func() time.Time
-	Mail   Mailer
 	Log    *log.Logger
+	// Microsoft is nil when Microsoft sign-in is not configured.
+	Microsoft MicrosoftSignIn
 }
 
 type handler struct{ Config }
@@ -69,11 +70,6 @@ func safeUser(u *domain.User) object {
 
 func (h *handler) now() int64 { return h.Now().UnixMilli() }
 
-func (h *handler) challenge(ctx context.Context, tx store.Tx, data object) (string, error) {
-	t := token()
-	return t, tx.AddChallenge(ctx, auth.Hash(t), data.json())
-}
-
 func (h *handler) session(ctx context.Context, tx store.Tx, u *domain.User, w http.ResponseWriter) error {
 	t := token()
 	if err := tx.AddSession(ctx, auth.Hash(t), domain.DynString(u.ID)); err != nil {
@@ -84,7 +80,7 @@ func (h *handler) session(ctx context.Context, tx store.Tx, u *domain.User, w ht
 		secure = "; Secure"
 	}
 	// A browser-session cookie: the server ends the session after SessionIdleMinutes idle.
-	w.Header().Set("Set-Cookie", "portal_session="+t+"; HttpOnly; SameSite=Strict; Path=/"+secure)
+	w.Header().Add("Set-Cookie", "portal_session="+t+"; HttpOnly; SameSite=Strict; Path=/"+secure)
 	return nil
 }
 
@@ -135,7 +131,7 @@ func findActive(s *domain.State, key, value string) (*domain.User, error) {
 	return nil, nil
 }
 
-// audit appends an entry written by the API itself (sign-in via ERP, password reset).
+// audit appends an entry written by the API itself (sign-in with Microsoft or via the ERP).
 func audit(s *domain.State, u *domain.User, action, detail string, now int64) {
 	s.Audit = append(s.Audit, &domain.AuditEntry{
 		ID: domain.Ptr(token()), At: domain.Ptr(domain.ISOString(now)), UserID: u.ID, User: u.Name,
@@ -196,7 +192,7 @@ func (h *handler) serveAPI(w http.ResponseWriter, r *http.Request, body any) {
 			send(http.StatusNotFound, object{{"error", "Not found"}})
 			return
 		}
-		send(http.StatusOK, object{{"configured", configured}, {"demo", !configured}, {"emailReset", h.Getenv("RESEND_API_KEY") != ""}})
+		send(http.StatusOK, object{{"configured", configured}, {"demo", !configured}, {"microsoft", h.Microsoft != nil}})
 		return
 	}
 	if !configured {
@@ -248,7 +244,7 @@ func (h *handler) try(w http.ResponseWriter, r *http.Request, action string, q q
 	if !domain.Truthy(b) {
 		b = map[string]any{}
 	}
-	if slices.Contains([]string{"login", "verify", "reset-start", "reset-finish", "sso"}, action) {
+	if action == "sso" {
 		// Behind the Cloudflare Tunnel, CF-Connecting-IP is the visitor's address set by Cloudflare;
 		// X-Forwarded-For there keeps any value the visitor sent, so it would let them dodge the limit.
 		if err := h.Store.Throttle(ctx, action+":"+clientAddress(r)); err != nil {
@@ -263,14 +259,6 @@ func (h *handler) try(w http.ResponseWriter, r *http.Request, action string, q q
 		}
 		w.Header().Set("Location", location)
 		return http.StatusSeeOther, nil, nil
-	case "login":
-		return h.login(ctx, b)
-	case "verify":
-		return h.verify(ctx, w, b)
-	case "reset-start":
-		return h.resetStart(ctx, b)
-	case "reset-finish":
-		return h.resetFinish(ctx, b)
 	}
 	var out object
 	err := h.Store.Transaction(ctx, func(s *domain.State, tx store.Tx) error {
@@ -340,13 +328,9 @@ func (h *handler) command(ctx context.Context, tx store.Tx, s *domain.State, u *
 			return apiError("Admin required")
 		}
 		id := domain.Get(domain.Get(data, "record"), "id")
-		exists := slices.ContainsFunc(s.Users, func(x *domain.User) bool { return domain.StrictEqual(domain.DynString(x.ID), id) })
-		if !exists && !domain.Truthy(domain.Get(data, "password")) {
-			return apiError("Initial password required")
-		}
 		for _, x := range s.Users {
 			if domain.StrictEqual(domain.DynString(x.ID), id) {
-				before = &signIn{username: domain.String(domain.DynString(x.Username)), active: domain.Truthy(domain.Field(x, "active"))}
+				before = &signIn{email: domain.Lower(domain.String(domain.DynString(x.Email))), active: domain.Truthy(domain.Field(x, "active"))}
 				break
 			}
 		}
@@ -371,31 +355,25 @@ func (h *handler) command(ctx context.Context, tx store.Tx, s *domain.State, u *
 	if x == nil {
 		return apiError("Cannot read properties of undefined (reading 'id')")
 	}
-	password := domain.Get(data, "password")
-	if domain.Truthy(password) {
-		hash, err := auth.PasswordHash(password)
-		if err != nil {
-			return err
-		}
-		x.PasswordHash = &hash
+	// Changes to how the user signs in (a new email, which names the Microsoft account, or
+	// deactivation) end the user's sessions. A new email also unlinks the Microsoft account,
+	// so the account with the new email is linked at its first sign-in. Other changes, such as
+	// role or company access, leave them signed in: every request reads the current user
+	// record, so they apply at once.
+	emailChanged := before != nil && before.email != domain.Lower(domain.String(domain.DynString(x.Email)))
+	if emailChanged {
+		delete(x.Extra, microsoftIDField)
 	}
-	// Changes to how the user signs in (a new password, a new username, or deactivation) end
-	// the user's sessions and pending sign-ins. Other changes, such as role or company access,
-	// leave them signed in: every request reads the current user record, so they apply at once.
-	if before != nil && !domain.Truthy(password) && before.username == domain.String(domain.DynString(x.Username)) &&
-		(!before.active || domain.Truthy(domain.Field(x, "active"))) {
+	if before == nil || (!emailChanged && (!before.active || domain.Truthy(domain.Field(x, "active")))) {
 		return nil
 	}
-	if err := tx.EndSessions(ctx, domain.DynString(x.ID), store.SessionUserChanged); err != nil {
-		return err
-	}
-	return tx.DeleteUserChallenges(ctx, domain.DynString(x.ID))
+	return tx.EndSessions(ctx, domain.DynString(x.ID), store.SessionUserChanged)
 }
 
 // signIn is what decides whether a user change ends the user's sessions.
 type signIn struct {
-	username string
-	active   bool
+	email  string
+	active bool
 }
 
 // sso signs in an active user named by a valid ERP token (see docs/SPECIFICATION.md,
@@ -426,202 +404,4 @@ func (h *handler) sso(ctx context.Context, w http.ResponseWriter, q query) error
 		audit(s, u, "Signed in via ERP", "ERP single sign-on", h.now())
 		return nil
 	})
-}
-
-func (h *handler) login(ctx context.Context, b any) (int, object, error) {
-	var out object
-	err := h.Store.Transaction(ctx, func(s *domain.State, tx store.Tx) error {
-		u, err := findActive(s, "username", domain.String(domain.Get(b, "username")))
-		if err != nil {
-			return err
-		}
-		if u == nil || !auth.PasswordOK(domain.String(domain.Get(b, "password")), u.PasswordHash) {
-			return apiError("Invalid username or password")
-		}
-		if !domain.Truthy(domain.Field(u, "totpSecret")) {
-			key := auth.Secret()
-			uri, qr, err := auth.Enrollment(domain.String(domain.Field(u, "username")), key)
-			if err != nil {
-				return err
-			}
-			sealed, err := auth.Encrypt(h.Getenv("AUTH_ENCRYPTION_KEY"), key)
-			if err != nil {
-				return err
-			}
-			t, err := h.challenge(ctx, tx, object{{"userId", domain.DynString(u.ID)}, {"key", sealed}, {"kind", "enroll"}})
-			if err != nil {
-				return err
-			}
-			out = object{{"challenge", t}, {"enroll", true}, {"secret", key}, {"uri", uri}, {"qrCode", qr}}
-			return nil
-		}
-		t, err := h.challenge(ctx, tx, object{{"userId", domain.DynString(u.ID)}, {"kind", "login"}})
-		out = object{{"challenge", t}}
-		return err
-	})
-	if err != nil {
-		return 0, nil, err
-	}
-	return http.StatusOK, out, nil
-}
-
-// challengeUser returns the challenge data and its active user, if any.
-func challengeUser(ctx context.Context, tx store.Tx, s *domain.State, hash string) (any, *domain.User, error) {
-	ch, err := tx.Challenge(ctx, hash)
-	if err != nil {
-		return nil, nil, err
-	}
-	userID := domain.Get(ch, "userId")
-	for _, u := range s.Users {
-		if domain.StrictEqual(domain.DynString(u.ID), userID) && domain.Truthy(domain.Field(u, "active")) {
-			return ch, u, nil
-		}
-	}
-	return ch, nil, nil
-}
-
-func (h *handler) verify(ctx context.Context, w http.ResponseWriter, b any) (int, object, error) {
-	var out object
-	err := h.Store.Transaction(ctx, func(s *domain.State, tx store.Tx) error {
-		hash := auth.Hash(domain.String(domain.Get(b, "challenge")))
-		ch, u, err := challengeUser(ctx, tx, s, hash)
-		if err != nil {
-			return err
-		}
-		kind := domain.Get(ch, "kind")
-		enroll := domain.StrictEqual(kind, "enroll")
-		if u == nil || !(enroll || domain.StrictEqual(kind, "login")) {
-			return apiError("Sign-in challenge expired")
-		}
-		key := domain.Field(u, "totpSecret")
-		if enroll {
-			key = domain.Get(ch, "key")
-		}
-		sealed, ok := key.(string)
-		if !ok {
-			if key == nil || key == domain.Undefined {
-				return apiError("Cannot read properties of " + map[bool]string{true: "null", false: "undefined"}[key == nil] + " (reading 'split')")
-			}
-			return apiError("v.split is not a function")
-		}
-		secret, err := auth.Decrypt(h.Getenv("AUTH_ENCRYPTION_KEY"), sealed)
-		if err != nil {
-			return err
-		}
-		code := domain.String(domain.Get(b, "code"))
-		if !auth.TOTPOK(secret, code, h.now()) {
-			return apiError("Invalid authenticator code")
-		}
-		if domain.StrictEqual(domain.Field(u, "lastTotp"), code) {
-			return apiError("Code already used. Wait for a new code.")
-		}
-		u.LastTOTP = &code
-		if enroll {
-			u.TOTPSecret = &sealed
-		}
-		if err := tx.DeleteChallenge(ctx, hash); err != nil {
-			return err
-		}
-		if err := h.session(ctx, tx, u, w); err != nil {
-			return err
-		}
-		visible, err := h.Rules.VisibleState(s, u)
-		if err != nil {
-			return err
-		}
-		out = object{{"user", safeUser(u)}, {"state", visible}}
-		return nil
-	})
-	if err != nil {
-		return 0, nil, err
-	}
-	return http.StatusOK, out, nil
-}
-
-func (h *handler) resetStart(ctx context.Context, b any) (int, object, error) {
-	var challenge, otp, email string
-	err := h.Store.Transaction(ctx, func(s *domain.State, tx store.Tx) error {
-		u, err := findActive(s, "email", domain.String(domain.Get(b, "email")))
-		if err != nil || u == nil {
-			return err
-		}
-		if h.Getenv("RESEND_API_KEY") == "" || h.Getenv("MAIL_FROM") == "" {
-			return apiError("Email password reset is not configured")
-		}
-		n, _ := rand.Int(rand.Reader, big.NewInt(900000))
-		otp = domain.String(float64(n.Int64() + 100000))
-		email = domain.String(domain.Field(u, "email"))
-		challenge, err = h.challenge(ctx, tx, object{{"userId", domain.DynString(u.ID)}, {"kind", "reset"}, {"otp", auth.Hash(otp)}})
-		return err
-	})
-	if err != nil {
-		return 0, nil, err
-	}
-	if challenge != "" {
-		message := object{
-			{"from", h.Getenv("MAIL_FROM")},
-			{"to", []any{email}},
-			{"subject", "Sun Siyam portal password reset"},
-			{"text", "Your password reset OTP is " + otp + ". It expires in 10 minutes. Your authenticator remains required."},
-		}.json()
-		accepted, err := h.Mail(ctx, h.Getenv("RESEND_API_KEY"), message)
-		if err != nil {
-			return 0, nil, apiError("fetch failed")
-		}
-		if !accepted {
-			return 0, nil, apiError("Unable to send reset email")
-		}
-	} else {
-		challenge = token()
-	}
-	return http.StatusOK, object{{"challenge", challenge}, {"message", "If the email matches an active account, an OTP has been sent."}}, nil
-}
-
-func (h *handler) resetFinish(ctx context.Context, b any) (int, object, error) {
-	err := h.Store.Transaction(ctx, func(s *domain.State, tx store.Tx) error {
-		hash := auth.Hash(domain.String(domain.Get(b, "challenge")))
-		ch, u, err := challengeUser(ctx, tx, s, hash)
-		if err != nil {
-			return err
-		}
-		if u == nil || !domain.StrictEqual(domain.Get(ch, "kind"), "reset") ||
-			!domain.StrictEqual(domain.Get(ch, "otp"), auth.Hash(domain.String(domain.Get(b, "code")))) {
-			return apiError("Invalid or expired OTP")
-		}
-		hashed, err := auth.PasswordHash(domain.Get(b, "password"))
-		if err != nil {
-			return err
-		}
-		u.PasswordHash = &hashed
-		if err := tx.EndSessions(ctx, domain.DynString(u.ID), store.SessionPasswordReset); err != nil {
-			return err
-		}
-		if err := tx.DeleteChallengeAndUserChallenges(ctx, hash, domain.DynString(u.ID)); err != nil {
-			return err
-		}
-		audit(s, u, "Password reset", "All previous sessions revoked", h.now())
-		return nil
-	})
-	if err != nil {
-		return 0, nil, err
-	}
-	return http.StatusOK, object{{"ok", true}}, nil
-}
-
-// ResendMailer posts the message to the Resend email API.
-func ResendMailer(client *http.Client) Mailer {
-	return func(ctx context.Context, apiKey string, message []byte) (bool, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.resend.com/emails", bytes.NewReader(message))
-		if err != nil {
-			return false, err
-		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-		req.Header.Set("Content-Type", "application/json")
-		res, err := client.Do(req)
-		if err != nil {
-			return false, err
-		}
-		res.Body.Close()
-		return res.StatusCode >= 200 && res.StatusCode < 300, nil
-	}
 }

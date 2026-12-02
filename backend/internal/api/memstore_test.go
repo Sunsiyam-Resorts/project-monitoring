@@ -79,54 +79,24 @@ func (m *memStore) load() *domain.State {
 	return s
 }
 
+func (m *memStore) save(s *domain.State) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state = domain.EncodeState(s)
+}
+
 type memTx struct {
 	m          *memStore
 	sessions   map[string]memSession
 	challenges map[string]memChallenge
 }
 
-func (t *memTx) AddChallenge(ctx context.Context, h string, data []byte) error {
-	t.challenges[h] = memChallenge{data, t.m.now().Add(10 * time.Minute)}
-	return nil
-}
-
 func (t *memTx) AddChallengeOnce(ctx context.Context, h string, data []byte) (bool, error) {
 	if _, ok := t.challenges[h]; ok {
 		return false, nil
 	}
-	return true, t.AddChallenge(ctx, h, data)
-}
-
-func (t *memTx) Challenge(ctx context.Context, h string) (any, error) {
-	c, ok := t.challenges[h]
-	if !ok || !c.expires.After(t.m.now()) {
-		return domain.Undefined, nil
-	}
-	return domain.ParseJSON(c.data)
-}
-
-func (t *memTx) DeleteChallenge(ctx context.Context, h string) error {
-	delete(t.challenges, h)
-	return nil
-}
-
-func (t *memTx) challengeUser(h string) any {
-	v, _ := domain.ParseJSON(t.challenges[h].data)
-	return domain.Get(v, "userId")
-}
-
-func (t *memTx) DeleteUserChallenges(ctx context.Context, userID any) error {
-	for h := range t.challenges {
-		if domain.StrictEqual(t.challengeUser(h), userID) {
-			delete(t.challenges, h)
-		}
-	}
-	return nil
-}
-
-func (t *memTx) DeleteChallengeAndUserChallenges(ctx context.Context, h string, userID any) error {
-	delete(t.challenges, h)
-	return t.DeleteUserChallenges(ctx, userID)
+	t.challenges[h] = memChallenge{data, t.m.now().Add(10 * time.Minute)}
+	return true, nil
 }
 
 func (t *memTx) AddSession(ctx context.Context, h string, userID any) error {

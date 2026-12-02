@@ -1,6 +1,6 @@
 # First portal review
 
-## Handover history and authenticator checks
+## Handover history and sign-in checks
 
 - As Admin or Finance, use New Request. Create a request with its first payment request (it goes straight to Finance, with no Submit step), add a further payment to an existing requester's order, propose an amendment and supply requested PDFs. A different Finance user, or Admin, processes a request Finance raised.
 - As Admin or Finance, preview and confirm an order import; import additional payments for existing orders. Preview must not save records, and failed batches must preserve all existing records and counters.
@@ -9,7 +9,14 @@
 - Open a payment's printable view after a return/correction/resubmission. Verify its current approvals, earlier decisions and reasons, order reference, and separate order/additional/payment document filenames appear. It records when the request was submitted to Finance.
 - Open an order with approved, rejected and returned amendment attempts. Expand Amendment history and each saved version; check previous/proposed details, supplier, PO/invoice, budget/category allocations, totals, reasons and decision history. Download both the old and approved supporting PDFs. A missing/expired lock or inaccessible company must block downloads.
 - Revise an MVR budget, then change the current MVR rate. Previous budget versions must display MVR amounts and USD equivalents using that version's saved rate. Legacy revisions without a currency default to USD.
-- With a new actual account, enter the correct password. Choose Scan QR code, scan it in an authenticator, switch to Enter setup key, and verify the same key configures the same account. Switching methods must preserve any entered verification code. Complete enrollment with a valid six-digit code. Subsequent sign-ins must show only code verification, without offering enrollment again. Back to sign in must remove enrollment material from the page.
+- Microsoft sign-in, with actual Microsoft accounts in the organisation's tenant:
+  - A user added in User Manager with the email of their Microsoft account chooses Sign in with Microsoft, completes Microsoft's sign-in (with MFA) and lands in the portal. The Audit Log shows "Signed in with Microsoft" with the Microsoft account.
+  - A Microsoft account with no portal user returns to the sign-in page with "Your Microsoft account is not registered for the portal"; no user is created.
+  - After an Admin deactivates a signed-in user, that user's session ends and signing in again is refused as not registered.
+  - An Admin changes a user's email: the user's sessions end, and the account with the new email can sign in (and is linked); the previous Microsoft account is refused.
+  - An Admin changes a user's name, role or company access: the user stays signed in and sees the change at once.
+  - Cancelling at Microsoft's sign-in page returns to the portal's sign-in page with "Microsoft sign-in did not complete".
+  - Keep the signed-in portal hidden (another tab selected or the window minimised) for 5 minutes: it returns to the sign-in page and says why. Input, or a portal tab left visible on screen, keeps the session open.
 - Review DATABASE.md and database-example.sql before changing database structure. The SQL file may be run against an isolated development database; Admin and workspace bootstrap remain application responsibilities.
 
 All demo records and uploaded demo changes remain in the current browser. Start with **Explore demo workspace**. The top role selector simulates users; real authentication is separate.
@@ -44,7 +51,7 @@ Review the same records at desktop (1440 px), tablet (1024/768 px) and mobile (3
 - Tab through navigation, filters, tables and dialogs. Verify current location, visible focus, Escape-to-close and focus return. Test native mandatory fields and server validation messages.
 - On each form, check persistent labels, grouped sections and footer actions. On the main form, confirm the allocated amount readout matches your entered category amounts.
 - Review the main order's documents and its linked children. Review a child instalment, approval progress, decision buttons, Finance remarks and expandable history. Permissions should match the original role/company rules.
-- Check all five master forms, budget revision history, user creation/editing, numbering settings, locks, audit, password reset and TOTP screens.
+- Check all five master forms, budget revision history, user creation/editing, numbering settings, locks, audit and the sign-in page (Sign in with Microsoft and its failure messages).
 - Open View Payment Request and use Print / Save as PDF. Inspect A4 pagination, full amounts, names, dates and the individual child's approvals.
 - Enable reduced motion and zoom text to 200%; inspect overflow and controls in a real browser. These final visual checks were not available in the development environment.
 

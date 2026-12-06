@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { apply, today, visibleState } from '../src/domain/domain.ts';
 import { paymentUpdateRows } from '../src/lib/selectors.ts';
-import { demoState } from '../src/domain/demo.ts';
+import { sampleState } from "./fixtures/sample.ts";
 import { importFields, tableRows, parseCSV, excelRows, checkExcelArchive } from '../src/domain/import-data.ts';
 import ExcelJS from 'exceljs';
 import type { Order, State, User } from '../src/domain/types.ts';
@@ -25,7 +25,7 @@ test('Real XLSX round-trip imports typed values and rejects formulas and multipl
   const array = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
   checkExcelArchive(array);
   const loaded = new ExcelJS.Workbook(); await loaded.xlsx.load(buffer as unknown as ArrayBuffer);
-  const rows = excelRows('currencies', loaded), s = demoState();
+  const rows = excelRows('currencies', loaded), s = sampleState();
   run(s, admin(s), 'currencies', rows);
   assert.equal(s.currencies.at(-1)!.rate, 2.5);
   loaded.worksheets[0].getCell('C2').value = { formula: '1+1', result: 2 };
@@ -43,7 +43,7 @@ test('CSV handles quoted commas, newlines, escaped quotes and BOM; rejects malfo
 });
 
 test('Master preview is read-only and a duplicate batch rolls back every row', () => {
-  const s = demoState(), u = admin(s), before = structuredClone(s);
+  const s = sampleState(), u = admin(s), before = structuredClone(s);
   const rows = rowsFor('companies', [{ Name: 'Fictional Import Company', 'Short code': 'IMPC' }]);
   run(s, u, 'companies', rows, {}, 'import.preview');
   assert.deepEqual(s, before);
@@ -57,7 +57,7 @@ test('Master preview is read-only and a duplicate batch rolls back every row', (
 });
 
 test('Imports create related master data and preserve existing currency and budget history', () => {
-  const s = demoState(), u = admin(s), company = s.companies[0];
+  const s = sampleState(), u = admin(s), company = s.companies[0];
   run(s, u, 'projects', rowsFor('projects', [{ Name: 'Fictional Import Project', 'Short code': 'IPR', Company: company.name }]));
   run(s, u, 'budgets', rowsFor('budgets', [{ Name: 'Fictional Import Budget', Company: company.name, Project: 'IPR', 'Budget currency': 'USD', Categories: 'Civil:100 | MEP:200' }]));
   const b = structuredClone(s.budgets.at(-1)!);
@@ -73,7 +73,7 @@ test('Imports create related master data and preserve existing currency and budg
 });
 
 function orderSetup() {
-  const s = demoState(); s.orders = []; s.requests = []; s.audit = []; s.locks = {};
+  const s = sampleState(); s.orders = []; s.requests = []; s.audit = []; s.locks = {};
   const u = s.users.find(u => u.id === 'req0')!, b = s.budgets.find(b => b.id === 'b0')!;
   const value = { Company: 'c1', Project: 'p1', 'Approved budget': b.name, Supplier: 's1', 'PO number': 'FICTIONAL-IMPORT-1', Currency: 'USD', 'Full order amount': '100', Description: 'Fictional test import', 'Budget category allocations': `${b.categories[0].name}:100`, 'Supporting PDFs': pdf.name, 'Payment request date': '01/11/2026', 'Payment request %': '30' };
   return { s, u, value };

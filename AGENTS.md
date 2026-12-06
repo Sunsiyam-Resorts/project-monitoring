@@ -8,7 +8,7 @@ Read `docs/SPECIFICATION.md` before changes. Main requests are unapproved parent
 
 # Structure
 
-The Go backend in `backend/` serves the API and the built React frontend from `frontend/`, and holds the authoritative workflow rules (`backend/internal/domain`). The frontend is strict TypeScript (`.ts`/`.tsx` in `frontend/src`, `frontend/tests` and `frontend/scripts`) and keeps a TypeScript copy of the same rules (`frontend/src/domain/*.ts`; the data model types are in `frontend/src/domain/types.ts`) for the browser-only demo and on-screen figures. Change both copies together: after changing `frontend/src/domain`, run `npm run traces` in `frontend/` (Node 22.18 or later) and make `go test ./...` in `backend/` pass, which replays the recorded TypeScript behaviour against Go.
+The Go backend in `backend/` serves the API and the built React frontend from `frontend/`, and holds the authoritative workflow rules (`backend/internal/domain`). The frontend is strict TypeScript (`.ts`/`.tsx` in `frontend/src`, `frontend/tests` and `frontend/scripts`) and keeps a TypeScript copy of the same rules (`frontend/src/domain/*.ts`; the data model types are in `frontend/src/domain/types.ts`) for on-screen figures. Change both copies together: after changing `frontend/src/domain`, run `npm run traces` in `frontend/` (Node 22.18 or later) and make `go test ./...` in `backend/` pass, which replays the recorded TypeScript behaviour against Go.
 
 # Interface components
 
@@ -22,7 +22,7 @@ The frontend UI is built only from shadcn/ui components (Tailwind CSS, Radix, Lu
 
 # Checks
 
-After workflow or UI changes run, in `frontend/`, `npm test`, `npm run typecheck` and `npm run build`, and in `backend/`, `go vet ./...` and `go test ./...` (Go 1.25; without a local Go use the `golang:1.25-alpine` Docker image). Never commit secrets or real finance records. Demo data is explicitly fictional and browser-local. Do not describe demo role switching as secure login. Live use requires PostgreSQL, initial Admin environment configuration and a Microsoft Entra ID app registration for Microsoft sign-in, with MFA enforced by the tenant. ERP single sign-on deliberately skips the portal's Microsoft sign-in (see `docs/SPECIFICATION.md`, Access and login).
+After workflow or UI changes run, in `frontend/`, `npm test`, `npm run typecheck` and `npm run build`, and in `backend/`, `go vet ./...` and `go test ./...` (Go 1.25; without a local Go use the `golang:1.25-alpine` Docker image). Never commit secrets or real finance records. There is no demo workspace: only users an Admin has added can sign in and see the portal. Test data (`frontend/tests/fixtures`) is explicitly fictional. Live use requires PostgreSQL, initial Admin environment configuration and a Microsoft Entra ID app registration for Microsoft sign-in, with MFA enforced by the tenant. ERP single sign-on deliberately skips the portal's Microsoft sign-in (see `docs/SPECIFICATION.md`, Access and login).
 
 # Deployment
 

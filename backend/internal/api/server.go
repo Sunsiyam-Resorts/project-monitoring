@@ -61,8 +61,12 @@ func NewServer(cfg Config, publicDir string) (*Server, error) {
 		cfg.Getenv = os.Getenv
 	}
 	if cfg.Microsoft == nil {
+		// Logged at start-up (setting names only), so a missing setting is easy to find.
 		if m := auth.MicrosoftFromEnv(cfg.Getenv); m != nil {
 			cfg.Microsoft = m
+			cfg.Log.Printf("Microsoft sign-in: configured, redirect URI %s", m.RedirectURL)
+		} else {
+			cfg.Log.Printf("Microsoft sign-in: not configured, missing %s", strings.Join(auth.MicrosoftMissing(cfg.Getenv), ", "))
 		}
 	}
 	return &Server{api: &handler{cfg}, root: root}, nil

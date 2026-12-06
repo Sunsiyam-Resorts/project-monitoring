@@ -58,6 +58,11 @@ func (h *handler) microsoftStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Microsoft == nil || !h.Store.Configured() {
+		if h.Microsoft == nil {
+			h.Log.Printf("Microsoft sign-in: not configured, missing %s", strings.Join(auth.MicrosoftMissing(h.Getenv), ", "))
+		} else {
+			h.Log.Printf("Microsoft sign-in: the database is not configured (DATABASE_URL)")
+		}
 		redirect(w, "/?signin="+signInUnavailable)
 		return
 	}

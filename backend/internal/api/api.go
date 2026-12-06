@@ -192,11 +192,11 @@ func (h *handler) serveAPI(w http.ResponseWriter, r *http.Request, body any) {
 			send(http.StatusNotFound, object{{"error", "Not found"}})
 			return
 		}
-		send(http.StatusOK, object{{"configured", configured}, {"demo", !configured}, {"microsoft", h.Microsoft != nil}})
+		send(http.StatusOK, object{{"configured", configured}, {"microsoft", h.Microsoft != nil}})
 		return
 	}
 	if !configured {
-		send(http.StatusServiceUnavailable, object{{"error", "Database not connected. Use the labelled demo for testing."}})
+		send(http.StatusServiceUnavailable, object{{"error", "Database not connected."}})
 		return
 	}
 	status, response, err := h.try(w, r, action, q, body)

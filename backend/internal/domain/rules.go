@@ -1,5 +1,5 @@
 // Package domain is the authoritative server copy of the workflow rules. It is a port of
-// frontend/src/domain/domain.js (which still runs the browser-only demo) and must stay
+// frontend/src/domain/domain.ts (which the browser uses for on-screen figures) and must stay
 // behaviourally identical to it: parity_test.go replays calls recorded from the
 // JavaScript rules and compares every result, error message and stored value.
 //
@@ -1334,6 +1334,9 @@ func (r *Rules) apply(s *State, u *User, a any, now int64) {
 
 	case isType("master.save"):
 		entity, company, detail = r.saveMaster(s, u, d, now)
+
+	case isType("budget.addFunds"):
+		entity, company, detail = r.addFunds(s, u, a, d, at)
 
 	case isType("user.save"):
 		entity, detail = r.saveUser(s, u, d)

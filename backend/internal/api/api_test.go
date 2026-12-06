@@ -236,7 +236,7 @@ func TestConfigOnlyFromSameMachine(t *testing.T) {
 func TestConfigAndHeaders(t *testing.T) {
 	f := newFixture(t)
 	rec := configRequest(f.srv, "GET", "127.0.0.1:40000", nil)
-	if rec.Code != 200 || rec.Body.String() != `{"configured":true,"demo":false,"microsoft":true}` {
+	if rec.Code != 200 || rec.Body.String() != `{"configured":true,"microsoft":true}` {
 		t.Fatalf("config: %d %s", rec.Code, rec.Body.String())
 	}
 	want := map[string]string{
@@ -257,8 +257,8 @@ func TestConfigAndHeaders(t *testing.T) {
 func TestNotConfigured(t *testing.T) {
 	srv, _ := NewServer(Config{Store: &unconfigured{}, Rules: domain.NewRules(), Getenv: func(string) string { return "" }}, t.TempDir())
 	for action, want := range map[string]string{
-		"config": `{"configured":false,"demo":true,"microsoft":false}`,
-		"state":  `{"error":"Database not connected. Use the labelled demo for testing."}`,
+		"config": `{"configured":false,"microsoft":false}`,
+		"state":  `{"error":"Database not connected."}`,
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", "/api/index?action="+action, nil)

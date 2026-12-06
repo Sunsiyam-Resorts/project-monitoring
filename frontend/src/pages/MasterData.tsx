@@ -30,7 +30,7 @@ export function MasterData() {
   const emptyTitle = "No matching " + label;
   const details = (r: MasterRow) =>
     masterTab === "projects" ? nameOf(state, "companies", r.companyId)
-      : masterTab === "budgets" ? <>{nameOf(state, "projects", r.projectId)}<Sub>{`USD ${fmt(budgetAmount(r as Budget))} · ${r.currency || "USD"} ${fmt(r.categories!.reduce((a, c) => a + Number(c.amount), 0))} original · ${r.categories!.length} categories · ${r.revisions!.length} revisions`}</Sub></>
+      : masterTab === "budgets" ? <>{nameOf(state, "projects", r.projectId)}<Sub>{`${(r as Budget).type === "Open" ? "Open" : "Closed"} · USD ${fmt(budgetAmount(r as Budget))} · ${r.currency || "USD"} ${fmt(r.categories!.reduce((a, c) => a + Number(c.amount), 0))} original · ${r.categories!.length} categories · ${r.revisions!.length} revisions`}</Sub></>
         : masterTab === "currencies" ? <><span className="currency mr-1 text-xs text-muted-foreground">1 USD =</span>{` ${fmt(r.rate)} ${r.id}`}</>
           : text(r.email || "—");
   return (

@@ -12,7 +12,7 @@ import { DeletedDetail } from "./DeletedDetail.tsx";
 import { DocumentView } from "./DocumentView.tsx";
 import { OrderForm } from "./OrderForm.tsx";
 import { PaymentForm } from "./PaymentForm.tsx";
-import { MasterForm } from "./MasterForm.tsx";
+import { BudgetFundsForm, MasterForm } from "./MasterForm.tsx";
 import { UserForm } from "./UserForm.tsx";
 import { ImportForm } from "./ImportForm.tsx";
 import { PayForm, ReasonForm, RestoreForm, SupplyForm, TaskDeleteForm, TaskForm } from "./SmallForms.tsx";
@@ -24,7 +24,7 @@ import type { Feedback as ModalFeedback, ModalView } from "../lib/types.ts";
 // Each view takes its ModalPropsMap entry as props.
 const VIEWS: Record<ModalView, ComponentType<any> & { dialogClass?: string }> = {
   orderDetail: OrderDetail, requestDetail: RequestDetail, deletedDetail: DeletedDetail, documentView: DocumentView,
-  orderForm: OrderForm, paymentForm: PaymentForm, masterForm: MasterForm, userForm: UserForm, importForm: ImportForm,
+  orderForm: OrderForm, paymentForm: PaymentForm, masterForm: MasterForm, budgetFunds: BudgetFundsForm, userForm: UserForm, importForm: ImportForm,
   reasonForm: ReasonForm, payForm: PayForm, supply: SupplyForm, restoreForm: RestoreForm, taskForm: TaskForm, taskDelete: TaskDeleteForm,
 };
 

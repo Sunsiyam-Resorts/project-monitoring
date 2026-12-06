@@ -32,9 +32,9 @@ export interface Feedback { message: string; kind: ToastKind }
  * What a component renders from (DataContext): the live workspace on pages, the dialog's
  * snapshot inside a dialog. Both exist only while a user is signed in.
  */
-export interface Data { state: State; user: User; demo: boolean }
-/** The workspace as it was when a dialog was (re)shown; `raw` is the demo's full state. */
-export interface ModalSnap extends Data { raw: State | null }
+export interface Data { state: State; user: User }
+/** The workspace as it was when a dialog was (re)shown. */
+export type ModalSnap = Data;
 
 /** A new request's company and project when raised from a project page. */
 export interface OrderPreset { companyId: string; projectId: string }
@@ -48,6 +48,8 @@ export interface ModalPropsMap {
   orderForm: { id?: string; preset: OrderPreset | null };
   paymentForm: { orderId: string; id?: string };
   masterForm: { kind: MasterKind; id?: string };
+  /** Add funds to an open budget. */
+  budgetFunds: { id: string };
   userForm: { id?: string };
   importForm: { kinds: ImportKind[] };
   /** `action` names the step: parentReject, deleteOrder, deleteRequest, amendReturn, amendReject, or a request.<action>. */
@@ -68,12 +70,9 @@ export type Modal = {
 /** The UI store (store.initialState). */
 export interface AppState {
   boot: boolean;
-  // Session: the workspace visible to the signed-in (or demo) user; null when signed out.
+  // Session: the workspace visible to the signed-in user; null when signed out.
   state: State | null;
   user: User | null;
-  /** Demo only: the full workspace before visibleState. */
-  raw: State | null;
-  demo: boolean;
   // Sign-in page: remounted when loginSeq changes.
   loginSeq: number;
   loginNotice: string;

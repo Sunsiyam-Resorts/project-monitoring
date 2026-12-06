@@ -27,19 +27,6 @@ import {
 const OPERATIONAL: Page[] = ["dashboard", "projects", "project", "budgets", "requests"];
 const APPEARANCES: [value: string, label: string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 
-// Appearance as a shadcn Select (sign-in page).
-export interface ThemePickerProps { id: string }
-export function ThemePicker({ id }: ThemePickerProps) {
-  const { preference } = useAppearance();
-  return (
-    <div className="appearance-control flex items-center gap-2.5">
-      <label htmlFor={id} className="text-xs font-semibold max-md:sr-only">Appearance</label>
-      <FormSelect id={id} value={preference} onValueChange={setAppearance} className="h-10 w-[120px]"
-        options={APPEARANCES.map(([value, label]) => ({ value, label }))} />
-    </div>
-  );
-}
-
 function ThemeToggle() {
   const { theme } = useAppearance();
   const label = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
@@ -99,7 +86,7 @@ function CompanyScope() {
 
 function AppSidebar() {
   const { actions } = useApp();
-  const { state, user, raw, demo, page } = useAppState();
+  const { state, user, page } = useAppState();
   // The shell renders only while signed in.
   const admin = user!.role === "Admin", manage = isFinanceAdmin(user);
   const pending = pendingCount(state!, user);
@@ -139,28 +126,10 @@ function AppSidebar() {
       </SidebarContent>
       <SidebarFooter className="px-4 pt-2 pb-4">
         <div className="sidebar-foot grid gap-3 border-t border-sidebar-border pt-4 text-sidebar-foreground">
-          {demo ? (
-            <div className="sidebar-demo grid gap-1.5">
-              <label htmlFor="actor" className="px-1 text-[11px] leading-snug font-semibold text-sidebar-muted">Demo user <span className="font-normal">· testing only, not secure login</span></label>
-              <FormSelect id="actor" aria-label="Demo user — role switching for testing only" value={user!.id} onValueChange={(v) => actions.switchActor(v)}
-                items={raw!.users.filter((u) => u.active)} size="sm"
-                className="rounded-xl border-white/10 bg-white/[0.06] text-sidebar-foreground shadow-none hover:bg-white/10 focus-visible:ring-sidebar-ring [&_svg]:text-sidebar-foreground/60" />
-            </div>
-          ) : null}
           <AccountMenu user={user!} />
         </div>
       </SidebarFooter>
     </Sidebar>
-  );
-}
-
-function DemoBanner() {
-  const { actions } = useApp();
-  return (
-    <div className="demo-banner mb-6 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border/80 bg-card px-4 py-2.5 text-xs text-muted-foreground dark:border-white/[0.04]">
-      <span><strong className="mr-2 font-bold text-foreground">Demo workspace</strong>Sample data · browser-local changes<span className="demo-explanation max-md:hidden"> · Role switching is for testing only.</span></span>
-      <Button variant="link" size="xs" className="ml-auto" data-action="resetDemo" onClick={() => actions.resetDemo()}>Reset sample data</Button>
-    </div>
   );
 }
 
@@ -175,7 +144,7 @@ class TableMotion extends Component<ChildrenProps> {
 
 export function Shell({ children }: ChildrenProps) {
   const { actions } = useApp();
-  const { page, demo, drawerOpen } = useAppState();
+  const { page, drawerOpen } = useAppState();
   return (
     <SidebarProvider openMobile={drawerOpen} onOpenMobileChange={(open) => (open ? actions.openNavigation() : actions.closeNavigation())}>
       <a className="skip-link sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-full focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground" href="#workspace">Skip to workspace</a>
@@ -185,7 +154,7 @@ export function Shell({ children }: ChildrenProps) {
           <SidebarTrigger className="menu-toggle size-11 rounded-full border border-border bg-card" data-action="openNavigation" aria-label="Open navigation" aria-expanded={drawerOpen} />
         </header>
         <div className="content mx-auto w-full max-w-[1576px] px-9 pt-6 pb-14 max-xl:px-6 max-md:px-4 max-md:pt-5" aria-labelledby="pageTitle">
-          <TableMotion>{demo ? <DemoBanner /> : null}{children}</TableMotion>
+          <TableMotion>{children}</TableMotion>
         </div>
       </SidebarInset>
     </SidebarProvider>

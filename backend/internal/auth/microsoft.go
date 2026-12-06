@@ -43,6 +43,20 @@ type Microsoft struct {
 // client secret). Retrying does not help until it is fixed.
 var ErrMicrosoftUnavailable = errors.New("Microsoft sign-in unavailable")
 
+// MicrosoftVariables are the settings Microsoft sign-in needs.
+var MicrosoftVariables = []string{"MICROSOFT_TENANT_ID", "MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET", "PUBLIC_URL"}
+
+// MicrosoftMissing names the Microsoft sign-in settings that are not set.
+func MicrosoftMissing(getenv func(string) string) []string {
+	var missing []string
+	for _, name := range MicrosoftVariables {
+		if strings.TrimSpace(getenv(name)) == "" {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
 // MicrosoftFromEnv returns the Microsoft sign-in configured by MICROSOFT_TENANT_ID,
 // MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET and PUBLIC_URL, or nil when any is missing.
 func MicrosoftFromEnv(getenv func(string) string) *Microsoft {

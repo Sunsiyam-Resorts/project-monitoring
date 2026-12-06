@@ -11,8 +11,8 @@ export const emptyAuditFilter = (): AuditFilter => ({ action: "", user: "", comp
 export function initialState(): AppState {
   return {
     boot: true,
-    // Session: the workspace visible to the signed-in (or demo) user.
-    state: null, user: null, raw: null, demo: false,
+    // Session: the workspace visible to the signed-in user.
+    state: null, user: null,
     // Sign-in flow.
     loginSeq: 0,
     // Why the sign-in screen is showing (inactivity, an ended session); cleared on sign-in.

@@ -19,25 +19,25 @@
   - Keep the signed-in portal hidden (another tab selected or the window minimised) for 5 minutes: it returns to the sign-in page and says why. Input, or a portal tab left visible on screen, keeps the session open.
 - Review DATABASE.md and database-example.sql before changing database structure. The SQL file may be run against an isolated development database; Admin and workspace bootstrap remain application responsibilities.
 
-All demo records and uploaded demo changes remain in the current browser. Start with **Explore demo workspace**. The top role selector simulates users; real authentication is separate.
+There is no demo workspace (Revision 8). Run this review on a test portal with fictional data only, never real finance records, signed in with Microsoft as test users an Admin has added for each role: Admin, two Finance users (one acting as the requester), Planning and a Group Viewer. To act as another user, sign out and sign in with that user's account (a private browser window keeps a second user signed in alongside).
 
 1. As Admin, inspect all five pages. Test group/company/project dashboards. Review category balances and export summary.
 2. Under Master Data, add a company and project, then an approved budget with several USD categories. Add a supplier and currency. Revise a budget and check the old amounts and reason are preserved.
-3. Switch to Project Requester (a Finance user since Revision 5). Create a parent with one company/project/budget, supplier, unique PO/invoice, full amount, category allocations and, optionally, a PDF. Open it and create a 30% child payment request. It goes straight to Finance; there is no Submit step.
-4. Switch to Finance Officer. The child is in the Finance tab and Finance payments shortcut; there is no approval step.
+3. Sign in as the requesting Finance user. Create a parent with one company/project/budget, supplier, unique PO/invoice, full amount, category allocations and, optionally, a PDF. Open it and create a 30% child payment request. It goes straight to Finance; there is no Submit step.
+4. Sign in as the other Finance user. The child is in the Finance tab and Finance payments shortcut; there is no approval step.
 5. Verify the parent full amount is committed, although only 30% was requested. Finance's Not received by Finance tab should show the remaining 70%.
-6. Switch to Finance Officer. Add a remark, put the child on hold with a reason, release the hold, and record the exact payment with date/type and, optionally, a PDF.
-7. Return to the original Requester and create another part or the remaining balance under the same parent. Verify independent empty approvals and no double commitment.
-8. As Project Planner (Planning), only Projects is in the navigation.
+6. As that Finance user, add a remark, put the child on hold with a reason, release the hold, and record the exact payment with date/type and, optionally, a PDF.
+7. Sign in as the requesting Finance user again and create another part or the remaining balance under the same parent. Verify independent empty approvals and no double commitment.
+8. As the Planning user, only Projects is in the navigation.
    - The project cards and project page show progress and tasks, with no budget or payment figures.
    - Add a task, change a task status inline and delete one. Progress (Done ÷ all tasks) updates on the project page and the Projects list, and each change appears in the Audit Log.
-   - As Finance Officer and as Group Viewer, the same pages show the tasks with no task controls. On the project page, use New request (company, project and budget are preset) and use Payment request on an order with value left to request; the new payment request opens already with Finance.
+   - As a Finance user and as the Group Viewer, the same pages show the tasks with no task controls. On the project page, use New request (company, project and budget are preset) and use Payment request on an order with value left to request; the new payment request opens already with Finance.
 9. Return a child from Finance with a reason. Confirm it returns to the requester as Draft. Correct it: Submit to Finance saves the correction and sends it straight back to Finance in one step. Check the earlier review history.
 10. Try a duplicate parent PO in the same company from another requester; try the same invoice under the same supplier. Both should be blocked. A child reuses the parent's PO without duplicate warnings.
 11. Allocate an order above a category budget. Confirm warning and instruction to inform Finance, with submission still allowed.
 12. View Payment Request and Print / Save as PDF. Check names, dates, child approvals, terms, amount, main details and Finance information.
-13. Switch to Group Viewer: all projects are visible, with no processing controls. Company-restricted users must not see companies outside their access.
-14. Review numbering settings and record locks in Settings, and the Audit Log page. Reset sample data only when you want to discard browser-local demo edits.
+13. Sign in as the Group Viewer: all projects are visible, with no processing controls. Company-restricted users must not see companies outside their access.
+14. Review numbering settings and record locks in Settings, and the Audit Log page.
 
 Separate real-browser and connected-service acceptance checks are in DEPLOYMENT.md. Record requested adjustments against the relevant page and workflow step.
 

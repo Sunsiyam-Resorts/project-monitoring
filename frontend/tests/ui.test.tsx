@@ -10,8 +10,11 @@ import { URL as NodeURL } from "node:url";
 import { Window } from "happy-dom";
 import { StrictMode, act } from "react";
 import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import * as domain from "../src/domain/domain.ts";
-import { demoState } from "../src/domain/demo.ts";
+import { sampleState } from "./fixtures/sample.ts";
+import { fakePortal } from "./fixtures/portal.ts";
+import type { FakePortal } from "./fixtures/portal.ts";
 import * as imports from "../src/domain/import-data.ts";
 import ExcelJS from "exceljs";
 import { App } from "../src/App.tsx";
@@ -53,6 +56,32 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const flush = async () => { await act(() => sleep(20)); await act(() => sleep(20)); };
 const wait = (ms: number) => act(() => sleep(ms));
 
+// The portal server the app talks to (tests/fixtures/portal.ts) and the mounted app.
+let portal: FakePortal;
+let root: Root | null = null;
+// The stored workspace on the server, as a copy (what the database holds), read loosely as
+// stored JSON.
+const serverState = (): any => structuredClone(portal.state);
+// (Re)loads the page: the app starts again from the server, keeping the URL and storage.
+async function mount() {
+  if (root) { const old = root; act(() => old.unmount()); }
+  document.body.innerHTML = '<div id="app"></div>';
+  root = createRoot(document.getElementById("app")!);
+  await act(async () => root!.render(<StrictMode><App /></StrictMode>));
+  await flush();
+}
+// Signs a user in. Sign-in is Microsoft's, so the server now knows the user and the page
+// loads signed in, as after the Microsoft redirect. The default is the first user (Admin).
+async function signIn(_w: TestWindow, id: string = portal.state.users[0].id) {
+  portal.userId = id;
+  await mount();
+}
+// Another user signs in on this browser: the open dialog is closed (releasing its lock) first.
+async function actor(w: TestWindow, id: string) {
+  if (modalOpen(w)) { click(w, "[data-slot=dialog-close]"); await flush(); }
+  await signIn(w, id);
+}
+
 async function app(seed?: State | null, handleFetch?: FetchStub | null, { withoutRandomUUID = false, keepUrl = false, width = 1280, reload = false }: AppOptions = {}): Promise<TestWindow> {
   // The layout follows the window width (the sidebar becomes a drawer below 768px).
   (window as unknown as { happyDOM: { setViewport(viewport: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height: 900 });
@@ -68,16 +97,13 @@ async function app(seed?: State | null, handleFetch?: FetchStub | null, { withou
   window.dispatchEvent(new StorageEvent("storage", { key: null }));
   const restore = { fetch: window.fetch, createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
   if (withoutRandomUUID) Object.defineProperty(window.crypto, "randomUUID", { value: undefined, configurable: true });
-  if (seed) localStorage.setItem("ss-project-monitoring-demo-v1", JSON.stringify(seed));
-  // Default: a server without a database, as the browser-only demo sees it.
-  window.fetch = (handleFetch || (async (url: string) => String(url).includes("action=state")
-    ? { ok: false, json: async () => ({ error: "Database not connected. Use the labelled demo for testing." }) }
-    : { ok: true, json: async () => ({}) })) as unknown as typeof fetch;
-  const root = createRoot(document.getElementById("app")!);
-  await act(async () => root.render(<StrictMode><App /></StrictMode>));
-  await flush();
+  // A reload keeps the server and who is signed in; otherwise the server starts with the seed
+  // (default: the fictional sample with a year of activity) and nobody signed in.
+  if (!reload || !portal) portal = fakePortal(seed || sampleState({ history: true }));
+  window.fetch = (handleFetch || ((url: string, options?: { body?: string }) => portal.fetch(url, options))) as unknown as typeof fetch;
+  await mount();
   const close = () => {
-    act(() => root.unmount());
+    if (root) { const old = root; act(() => old.unmount()); root = null; }
     if (withoutRandomUUID) delete (window.crypto as Partial<Crypto>).randomUUID;
     window.fetch = restore.fetch;
     URL.createObjectURL = restore.createObjectURL;
@@ -152,6 +178,17 @@ test("Sign-in is with Microsoft only: no password, authenticator or reset forms"
     assert.equal(w.document.querySelector("[data-action=resetPassword]"), null);
     click(w, "[data-action=microsoftSignIn]");
     assert.deepEqual(opened, ["/api/auth/microsoft"]);
+    // While the browser leaves for Microsoft the button says so and cannot be pressed again.
+    await flush();
+    const button = w.document.querySelector<HTMLButtonElement>("[data-action=microsoftSignIn]")!;
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute("aria-busy"), "true");
+    assert.equal(button.textContent, "Opening Microsoft sign-in…");
+    // Back from Microsoft, the cached page is usable again.
+    w.dispatchEvent(Object.assign(new w.Event("pageshow"), { persisted: true }));
+    await flush();
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, "Sign in with Microsoft");
   } finally {
     if (assign) Object.defineProperty(w.location, "assign", assign); else delete (w.location as Partial<Location>).assign;
     w.close(); await w.happyDOM.abort();
@@ -175,7 +212,7 @@ test("A Microsoft sign-in that did not complete returns to the sign-in page with
 });
 
 test("Printed requests include supporting references, prior decisions and the Finance submission", async () => {
-  const seed = demoState(), o = seed.orders[0], r = seed.requests[0];
+  const seed = sampleState(), o = seed.orders[0], r = seed.requests[0];
   o.files[0].name = "order-evidence.pdf";
   r.files = [{ ...o.files[0], name: "additional-evidence.pdf" }];
   r.payment!.files = [{ ...r.payment!.files![0], name: "settlement-evidence.pdf" }];
@@ -184,7 +221,7 @@ test("Printed requests include supporting references, prior decisions and the Fi
   ];
   const w = await app(seed);
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     click(w, "[data-page=requests]");
     click(w, "[data-action=expand][data-id=o1]");
     click(w, "[data-action=openRequest][data-id=r0]");
@@ -199,7 +236,7 @@ test("Printed requests include supporting references, prior decisions and the Fi
 });
 
 test("Budget history uses each version's saved currency and exchange rate", async () => {
-  const seed = demoState();
+  const seed = sampleState();
   seed.currencies.find((c) => c.id === "MVR")!.rate = 20;
   seed.budgets[0].revisions = [
     { at: "2026-10-01T08:00:00Z", by: "Administrator", reason: "MVR baseline", currency: "MVR", rate: 15.42, categories: [{ id: "civil0", name: "Civil", amount: 15420 }] },
@@ -207,7 +244,7 @@ test("Budget history uses each version's saved currency and exchange rate", asyn
   ];
   const w = await app(seed);
   try {
-    click(w, "[data-action=demo]"); click(w, "[data-page=master]");
+    await signIn(w); click(w, "[data-page=master]");
     click(w, "[data-master=budgets]"); click(w, "[data-action=editMaster][data-id=b0]");
     const history = w.document.querySelector(".details-disclosure")!;
     assert.match(history.textContent, /MVR 15,420\.00/);
@@ -219,7 +256,7 @@ test("Budget history uses each version's saved currency and exchange rate", asyn
 });
 
 test("Amendment history exposes complete versions, attempts and archived document downloads", async () => {
-  const seed = demoState(), o = seed.orders[0];
+  const seed = sampleState(), o = seed.orders[0];
   const previous = structuredClone(o), data = { ...structuredClone(o), po: "UPDATED-PO", description: "Approved updated scope" };
   previous.files[0].name = "previous-support.pdf";
   data.files[0].name = "approved-support.pdf";
@@ -228,7 +265,7 @@ test("Amendment history exposes complete versions, attempts and archived documen
   o.amendmentAttempts = [{ id: "returned-version", createdAt: o.createdAt, status: "Draft", previous, data: { ...data, description: "Returned proposal" }, reason: "Initial proposal", history }] as unknown as Amendment[];
   const w = await app(seed);
   try {
-    click(w, "[data-action=demo]"); click(w, "[data-page=requests]");
+    await signIn(w); click(w, "[data-page=requests]");
     click(w, "[data-action=openOrder][data-id=o1]"); await flush();
     const text = w.document.querySelector("#modal")!.textContent;
     for (const label of ["Previous effective details", "Approved details", "UPDATED-PO", "Approved updated scope", "Returned for correction", "Returned proposal", "Clarify scope", "previous-support.pdf", "approved-support.pdf"])
@@ -242,14 +279,14 @@ test("Amendment history exposes complete versions, attempts and archived documen
     assert.ok(downloaded, toastText(w));
     assert.equal(downloaded.type, "application/pdf");
     assert.equal(await downloaded.text(), Buffer.from(previous.files[0].data!, "base64").toString());
-    const saved = JSON.parse(w.localStorage.getItem("ss-project-monitoring-demo-v1")!);
+    const saved = serverState();
     assert.equal(saved.orders[0].amendments[0].previous.po, previous.po);
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 test("All five pages and document render, scoped role switching works", async () => {
   const w = await app();
   assert.match(w.document.body.textContent, /Welcome back/);
-  click(w, "[data-action=demo]");
+  await signIn(w);
   assert.match(w.document.body.textContent, /Project dashboard/);
   assert.deepEqual([...w.document.querySelectorAll('.budget-kpis h2')].map(x=>x.textContent), ['Total Approved Budget','Budget Utilized','Available Budget']);
   assert.deepEqual([...w.document.querySelectorAll('.payment-overview h3')].map(x=>x.textContent), ['Paid','Outstanding Payments','On Hold','Balance Payments Pending']);
@@ -291,15 +328,15 @@ test("All five pages and document render, scoped role switching works", async ()
   );
   click(w, "[data-action=close]");
   await flush();
-  choose(w, "#actor", "viewer");
+  await actor(w, "viewer");
   await flush();
   assert.deepEqual([...w.document.querySelectorAll(NAV)].map((b) => b.dataset.page), ["dashboard", "projects", "budgets", "requests"]);
   // Planning works on project tasks only: Projects is its only page.
-  choose(w, "#actor", "planner");
+  await actor(w, "planner");
   await flush();
   assert.deepEqual([...w.document.querySelectorAll(NAV)].map((b) => b.dataset.page), ["projects"]);
   assert.equal(w.document.querySelector("#pageTitle")!.textContent, "Projects");
-  choose(w, "#actor", "fin");
+  await actor(w, "fin");
   await flush();
   // Finance opens Master Data for suppliers only, and never the Audit Log.
   assert.deepEqual([...w.document.querySelectorAll(NAV)].map((b) => b.dataset.page), ["dashboard", "projects", "budgets", "requests", "master"]);
@@ -309,7 +346,7 @@ test("All five pages and document render, scoped role switching works", async ()
   assert.equal(w.document.querySelector("#masterSearch")!.getAttribute("placeholder"), "Search suppliers");
   click(w, "[data-page=dashboard]");
   assert.match(w.document.body.textContent, /All/);
-  choose(w, "#actor", "req0");
+  await actor(w, "req0");
   await flush();
   assert.ok(
     !optionsOf(w, "#company").some(([, label]) => label.includes("Siyam World")),
@@ -319,8 +356,8 @@ test("All five pages and document render, scoped role switching works", async ()
 });
 test("Requester forms populate dependent project, budget, category and instalment fields", async () => {
   const w = await app();
-  click(w, "[data-action=demo]");
-  choose(w, "#actor", "req0");
+  await signIn(w);
+  await actor(w, "req0");
   await flush();
   click(w, "[data-page=requests]");
   click(w, "[data-action=newOrder]");
@@ -345,10 +382,6 @@ test("Requester forms populate dependent project, budget, category and instalmen
   w.close();
   await w.happyDOM.abort();
 });
-const actor = async (w: TestWindow, id: string) => {
-  choose(w, "#actor", id);
-  await flush();
-};
 // Sets a field: a shadcn Select by choosing the option, any other control by value + change.
 const change = (w: TestWindow, id: string, value: string) => {
   const el = w.document.getElementById(id) as HTMLInputElement;
@@ -359,10 +392,10 @@ const change = (w: TestWindow, id: string, value: string) => {
 const submit = (w: TestWindow, form: string) =>
   fire(w.document.querySelector(form), new w.Event("submit", { bubbles: true, cancelable: true }));
 test("Filter disclosure, grouped Finance queue, sorting and search reflect real records", async () => {
-  // Uses the fixed sample without the demo's year of history, so counts and order are exact.
-  const w = await app(demoState());
+  // Uses the fixed sample without the year of history, so counts and order are exact.
+  const w = await app(sampleState());
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     click(w, "[data-action=queue][data-target=Finance]");
     assert.match(w.document.body.textContent, /Finance/);
     assert.equal(w.document.querySelectorAll(".work-table tbody tr").length, 3);
@@ -410,7 +443,7 @@ test("Filter disclosure, grouped Finance queue, sorting and search reflect real 
 test("Every master form, user form and login state has persistent accessible labels", async () => {
   const w = await app();
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     click(w, "[data-page=master]");
     for (const master of [
       "companies",
@@ -467,7 +500,7 @@ test("Every master form, user form and login state has persistent accessible lab
   }
 });
 test("Submitting goes straight to Finance, and a Finance return goes back to the requester", async () => {
-  const seed = demoState();
+  const seed = sampleState();
   seed.requests[0].status = "Draft";
   seed.requests[0].approvals = [];
   delete seed.requests[0].finalApprovedAt;
@@ -475,7 +508,7 @@ test("Submitting goes straight to Finance, and a Finance return goes back to the
   delete seed.orders[0].committedAt;
   const w = await app(seed);
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await actor(w, "req0");
     click(w, "[data-page=requests]");
     click(w, "[data-tab=inbox]");
@@ -500,7 +533,7 @@ test("Submitting goes straight to Finance, and a Finance return goes back to the
     submit(w, "[data-form=reason]");
     await flush();
     assert.match(w.document.querySelector("#modal")!.textContent, /Draft/);
-    const saved = JSON.parse(w.localStorage.getItem("ss-project-monitoring-demo-v1")!);
+    const saved = serverState();
     assert.equal(saved.requests[0].status, "Draft");
     assert.equal(saved.requests[0].history.at(-1).reason, "Clarify the advance terms");
     // Correcting the returned request sends it back to Finance in the same step.
@@ -516,7 +549,7 @@ test("Submitting goes straight to Finance, and a Finance return goes back to the
     assert.match(w.document.querySelector("[data-form=payment] .form-footer")!.textContent, /Submit to Finance/);
     submit(w, "[data-form=payment]");
     await flush();
-    const resent = JSON.parse(w.localStorage.getItem("ss-project-monitoring-demo-v1")!);
+    const resent = serverState();
     assert.equal(resent.requests[0].status, "Finance", toastText(w));
     assert.match(toastText(w), /sent to Finance/);
   } finally {
@@ -526,13 +559,13 @@ test("Submitting goes straight to Finance, and a Finance return goes back to the
 });
 
 test("Validation errors remain inside the form and submitted draft details are not editable", async () => {
-  const seed = demoState();
+  const seed = sampleState();
   seed.requests[0].status = "Draft";
   seed.requests[0].approvals = [];
   delete seed.requests[0].payment;
   const w = await app(seed);
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await actor(w, "req0");
     click(w, "[data-page=requests]");
     click(w, "[data-tab=inbox]");
@@ -576,7 +609,7 @@ test("Validation errors remain inside the form and submitted draft details are n
 test("Tables expose regions, column headers and mobile labels; navigation exposes current page", async () => {
   const w = await app();
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     assert.equal(
       w.document
         .querySelector("[data-page=dashboard]")!
@@ -618,7 +651,7 @@ test("Responsive layout: the sidebar becomes a drawer on phones; tables, form gr
   for (const width of [1440, 1024, 768, 390]) {
     const w = await app(null, null, { width });
     try {
-      click(w, "[data-action=demo]");
+      await signIn(w);
       // Below 768px the shadcn Sidebar is not rendered in the page; the menu button opens it in a drawer.
       assert.equal(Boolean(w.document.querySelector("[data-slot=sidebar-container]")), width >= 768, "sidebar at " + width);
       assert.equal(Boolean(w.document.querySelector("[data-mobile=true]")), false);
@@ -640,10 +673,10 @@ test("Responsive layout: the sidebar becomes a drawer on phones; tables, form gr
   }
 });
 test("Core text and primary controls meet WCAG AA contrast against their surfaces in both themes", async () => {
-  // Theme tokens from globals.css: :root (light) and [data-theme="dark"], which overrides it.
+  // Theme tokens from globals.css: :root and [data-theme="light"] (light) and [data-theme="dark"], which overrides it.
   const css = await readFile(new NodeURL("../src/styles/globals.css", import.meta.url), "utf8");
   const block = (selector: string): Record<string, string> => Object.fromEntries([...css.slice(css.indexOf(selector + " {")).split("}")[0].matchAll(/--([a-z0-9-]+):\s*(#[a-fA-F0-9]{3,6})\b/g)].map((m) => [m[1], m[2]]));
-  const light = block(":root"), dark = { ...light, ...block('[data-theme="dark"]') };
+  const light = block('[data-theme="light"]'), dark = { ...light, ...block('[data-theme="dark"]') };
   const lum = (h: string) => {
     if (h.length === 4) h = "#" + [...h.slice(1)].map((c) => c + c).join("");
     const c = h
@@ -679,7 +712,7 @@ test("Core text and primary controls meet WCAG AA contrast against their surface
 test("Four tabs use contextual creation and new request percent/amount/currency inputs work both ways", async () => {
   const w = await app();
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await actor(w, "req0");
     click(w, "[data-page=requests]");
     assert.deepEqual(
@@ -713,7 +746,7 @@ test("Four tabs use contextual creation and new request percent/amount/currency 
 test("Date fields show and accept DD/MM/YYYY and submit YYYY-MM-DD", async () => {
   const w = await app();
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await actor(w, "req0");
     click(w, "[data-page=requests]");
     click(w, "[data-action=newOrder]");
@@ -738,7 +771,7 @@ test("Date fields show and accept DD/MM/YYYY and submit YYYY-MM-DD", async () =>
 test("Combined form creates the parent and first child with one submission and sends the child straight to Finance", async () => {
   const w = await app();
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await actor(w, "req0");
     click(w, "[data-page=requests]");
     click(w, "[data-action=newOrder]");
@@ -766,9 +799,7 @@ test("Combined form creates the parent and first child with one submission and s
     f.elements.files.files = transfer.files;
     submit(w, "[data-form=order]");
     await wait(80);
-    const raw = JSON.parse(
-        w.localStorage.getItem("ss-project-monitoring-demo-v1")!,
-      ),
+    const raw = serverState(),
       o = raw.orders.at(-1),
       r = raw.requests.at(-1);
     assert.equal(
@@ -792,7 +823,7 @@ test("Combined form creates the parent and first child with one submission and s
 test("Finance supporting request and requester multi-file return preserve approvals in the interface", async () => {
   const w = await app();
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await actor(w, "fin");
     click(w, "[data-page=requests]");
     click(w, "[data-tab=finance]");
@@ -828,9 +859,7 @@ test("Finance supporting request and requester multi-file return preserve approv
     f.elements.files.files = transfer.files;
     submit(w, "[data-form=support]");
     await wait(80);
-    const r = JSON.parse(
-      w.localStorage.getItem("ss-project-monitoring-demo-v1")!,
-    ).requests.find((r: any) => r.id === "r1");
+    const r = serverState().requests.find((r: any) => r.id === "r1");
     assert.equal(
       r.status,
       "Finance",
@@ -846,11 +875,11 @@ test("Finance supporting request and requester multi-file return preserve approv
 
 test('Main details opened from a payment provide a direct return to that payment without stale navigation or locks',async()=>{
  const w=await app();try{
- click(w,'[data-action=demo]');click(w,'[data-page=requests]');click(w,'[data-action=expand][data-id=o1]');click(w,'[data-action=openRequest][data-id=r0]');await flush();
+ await signIn(w);click(w,'[data-page=requests]');click(w,'[data-action=expand][data-id=o1]');click(w,'[data-action=openRequest][data-id=r0]');await flush();
  click(w,'[data-action=openOrder][data-payment=r0]');await flush();
  const back=w.document.querySelector('[data-return-payment]');assert.ok(back);assert.equal(back.dataset.id,'r0');assert.match(back.textContent,/Back to Payment Request/);assert.match(w.document.querySelector('#modal')!.textContent,/Supporting documents/);
- let saved=JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);assert.ok(saved.locks.o1);assert.equal(saved.locks.r0,undefined);
- click(w,back);await flush();assert.equal(w.document.querySelector('#modalTitle')!.textContent,'Payment request');assert.match(w.document.querySelector('.detail-number')!.textContent,/PR-2026-000001/);saved=JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);assert.ok(saved.locks.r0);assert.equal(saved.locks.o1,undefined);
+ let saved=serverState();assert.ok(saved.locks.o1);assert.equal(saved.locks.r0,undefined);
+ click(w,back);await flush();assert.equal(w.document.querySelector('#modalTitle')!.textContent,'Payment request');assert.match(w.document.querySelector('.detail-number')!.textContent,/PR-2026-000001/);saved=serverState();assert.ok(saved.locks.r0);assert.equal(saved.locks.o1,undefined);
  click(w,'[data-action=close]');await flush();click(w,'[data-action=openOrder][data-id=o1]');await flush();assert.equal(w.document.querySelector('[data-return-payment]'),null);
  }finally{w.close();await w.happyDOM.abort()}
 });
@@ -859,7 +888,7 @@ test('CSV and Excel imports preview without saving, confirm creates masters, and
   for (const format of ['csv', 'xlsx']) {
     const w = await app();
     try {
-      click(w, '[data-action=demo]'); click(w, '[data-page=master]');
+      await signIn(w); click(w, '[data-page=master]');
       click(w, '[data-master=suppliers]'); click(w, '[data-action=import]');
       const f = w.document.querySelector<TestForm>('[data-form=import]')!;
       const name = `Fictional ${format} import supplier`;
@@ -873,17 +902,17 @@ test('CSV and Excel imports preview without saving, confirm creates masters, and
       transfer.items.add(new w.File([contents], `fictional.${format}`));
       f.elements.importFile.files = transfer.files;
       fire(f.elements.importFile, new w.Event('change', { bubbles: true }));
-      const before = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!).suppliers.length;
+      const before = serverState().suppliers.length;
       submit(w, '[data-form=import]');
       await wait(100);
       assert.ok(w.document.querySelector('[data-action=confirmImport]'), f.textContent);
-      assert.equal(JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!).suppliers.length, before);
+      assert.equal(serverState().suppliers.length, before);
       assert.ok(w.document.querySelector('#importPreview')!.textContent.includes(name));
       fire(f.elements.importFile, new w.Event('change', { bubbles: true }));
       assert.equal(w.document.querySelector('[data-action=confirmImport]'), null);
       submit(w, '[data-form=import]'); await wait(100);
       click(w, '[data-action=confirmImport]'); await flush();
-      const saved = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);
+      const saved = serverState();
       assert.equal(saved.suppliers.length, before + 1);
       assert.equal(saved.suppliers.at(-1).name, name);
       assert.equal(modalOpen(w), false);
@@ -896,7 +925,7 @@ test('CSV and Excel imports preview without saving, confirm creates masters, and
 test('The sidebar keeps one company switcher, preserves scope across operational pages and scopes project options', async () => {
   const w = await app();
   try {
-    click(w, '[data-action=demo]');
+    await signIn(w);
     assert.equal(w.document.querySelectorAll('#company').length, 1);
     assert.ok(w.document.querySelector('[data-slot=sidebar] .sidebar-scope #company'));
     change(w, 'company', 'c1');
@@ -916,7 +945,7 @@ test('Mobile drawer opens, closes and navigates with focus; role restrictions ap
   const w = await app(null, null, { width: 390 });
   const drawer = () => w.document.querySelector('[data-mobile=true]');
   try {
-    click(w, '[data-action=demo]');
+    await signIn(w);
     assert.equal(drawer(), null);
     click(w, '[data-action=openNavigation]'); await flush();
     assert.ok(drawer());
@@ -941,7 +970,7 @@ test('Mobile drawer opens, closes and navigates with focus; role restrictions ap
 test('Dashboard breakdowns use progressive disclosure, preserve the chosen state and retain financial metrics', async () => {
   const w = await app();
   try {
-    click(w, '[data-action=demo]');
+    await signIn(w);
     const report = w.document.querySelector('[data-disclosure=currency]')!;
     assert.equal(report.dataset.state, 'closed');
     click(w, '[data-disclosure=currency] [data-slot=collapsible-trigger]'); await flush();
@@ -957,7 +986,7 @@ test('Dashboard breakdowns use progressive disclosure, preserve the chosen state
 test('User menus close on Escape and outside interaction without losing page state', async () => {
   const w = await app();
   try {
-    click(w, '[data-action=demo]');
+    await signIn(w);
     const trigger = w.document.querySelector('.profile-menu');
     const open = async () => { fire(trigger, new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await flush(); };
     const menu = () => w.document.querySelector('[role=menu]');
@@ -974,14 +1003,50 @@ test('User menus close on Escape and outside interaction without losing page sta
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 
-test('Appearance changes persist across navigation', async () => {
+test('The sign-in page is green with a white card and no appearance picker, in either appearance', async () => {
   const w = await app();
   try {
-    change(w, 'loginAppearance', 'dark');
+    const login = w.document.querySelector('.login')!;
+    assert.equal(w.document.querySelector('#loginAppearance,[data-theme-toggle]'), null);
+    assert.equal(login.dataset.theme, 'light');
+    assert.match(login.className, /\bbg-primary\b/);
+    const card = login.querySelector('.login-panel')!;
+    assert.match(card.className, /\bbg-card\b/);
+    // The logo heads the card, centred above the title and the one sign-in button.
+    assert.equal(card.querySelector('.login-card')!.firstElementChild, card.querySelector('.brand'));
+    assert.match(card.querySelector('.brand')!.className, /\bitems-center\b/);
+    assert.equal(card.querySelectorAll('button').length, 1);
+    assert.deepEqual([...login.querySelectorAll('h1, h2, p')].map((x) => x.textContent), [
+      'Every commitment.Every payment.One clear pictureof every project.', 'Welcome back', 'Sign in to your project workspace with your Sun Siyam Microsoft account.',
+    ]);
+    // The message ends on "project.", shown as if selected: dark ink behind green letters.
+    assert.equal(login.querySelector('.login-message mark')!.textContent, 'project.');
+    assert.match(login.querySelector('.login-message mark')!.className, /\bbg-primary-foreground\b.*\btext-primary\b/);
+    // The card's bottom padding equals its side padding.
+    assert.match(card.className, /\bpx-6\b.*\bpb-6\b/);
+    // The welcome text sits on the left under the centred logo.
+    assert.match(card.querySelector('.login-welcome')!.className, /\btext-left\b/);
+    // The button carries Microsoft's logo, in the button's own text colour, not an arrow.
+    const button = card.querySelector('[data-action=microsoftSignIn]')!;
+    assert.match(button.querySelector('.microsoft-logo')!.className, /\bbg-current\b.*\bmask-\[url\(\/microsoft\.svg\)\]/);
+    assert.equal(button.querySelector('svg'), null);
+  } finally { w.close(); await w.happyDOM.abort(); }
+});
+
+test('Appearance changes persist across navigation; the sign-in page stays light', async () => {
+  const w = await app();
+  try {
+    await signIn(w);
+    const openMenu0 = async () => { fire(w.document.querySelector('.profile-menu'), new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await flush(); };
+    await openMenu0();
+    click(w, '[data-appearance=dark]'); await flush();
     assert.equal(w.document.documentElement.dataset.theme, 'dark');
-    assert.ok(w.document.querySelector('[data-action=microsoftSignIn]'));
     assert.equal(w.localStorage.getItem('ss-project-monitoring-appearance'), 'dark');
-    click(w, '[data-action=demo]');
+    await signOut(w);
+    // Signed out: the preference is kept, and the sign-in page is pinned to light.
+    assert.equal(w.document.documentElement.dataset.theme, 'dark');
+    assert.equal(w.document.querySelector('.login')!.dataset.theme, 'light');
+    await signIn(w);
     // The account menu's Appearance choice (a shadcn DropdownMenu radio group).
     const openMenu = async () => { fire(w.document.querySelector('.profile-menu'), new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await flush(); };
     const checked = () => w.document.querySelector('[data-appearance][data-state=checked]')?.dataset.appearance;
@@ -995,15 +1060,16 @@ test('Appearance changes persist across navigation', async () => {
     assert.equal(w.document.documentElement.dataset.theme, 'light');
     await openMenu();
     click(w, '[data-action=logout]'); await flush();
-    assert.equal(w.document.querySelector('#loginAppearance')!.dataset.value, 'light');
+    assert.equal(w.document.documentElement.dataset.theme, 'light');
+    assert.ok(w.document.querySelector('[data-action=microsoftSignIn]'));
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 
 test('Sidebar theme icon switches themes in place, keeps focus and remembers the choice', async () => {
   const w = await app();
   try {
-    click(w, '[data-action=demo]');
-    const before = w.localStorage.getItem('ss-project-monitoring-demo-v1');
+    await signIn(w);
+    const before = JSON.stringify(serverState());
     const toggle = w.document.querySelector('[data-slot=sidebar] [data-theme-toggle]');
     assert.ok(toggle);
     assert.equal(toggle.getAttribute('aria-label'), 'Switch to dark theme');
@@ -1015,7 +1081,7 @@ test('Sidebar theme icon switches themes in place, keeps focus and remembers the
     assert.equal(w.document.activeElement, toggle);
     assert.equal(w.localStorage.getItem('ss-project-monitoring-appearance'), 'dark');
     assert.equal(w.document.documentElement.dataset.themePreference, 'dark');
-    assert.equal(w.localStorage.getItem('ss-project-monitoring-demo-v1'), before);
+    assert.equal(JSON.stringify(serverState()), before);
     click(w, '[data-page=requests]');
     const nextToggle = w.document.querySelector('[data-theme-toggle]')!;
     assert.equal(nextToggle.getAttribute('aria-label'), 'Switch to light theme');
@@ -1031,7 +1097,7 @@ test('Approved budgets can be created and revised when crypto.randomUUID is unav
   const w = await app(null, null, { withoutRandomUUID: true });
   try {
     assert.equal(typeof w.crypto.randomUUID, 'undefined');
-    click(w, '[data-action=demo]'); click(w, '[data-page=master]');
+    await signIn(w); click(w, '[data-page=master]');
     click(w, '[data-master=budgets]'); click(w, '[data-action=newMaster]');
     let f = w.document.querySelector<TestForm>('[data-form=master]')!;
     assert.ok(f, toastText(w));
@@ -1047,7 +1113,7 @@ test('Approved budgets can be created and revised when crypto.randomUUID is unav
     assert.equal(new Set(categoryIds).size, 2);
     for (const id of categoryIds) assert.match(id!, /^[0-9a-f-]{36}$/);
     submit(w, '[data-form=master]'); await flush();
-    let saved = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);
+    let saved = serverState();
     const b = saved.budgets.at(-1);
     assert.equal(b.name, 'Fictional compatibility budget', toastText(w));
     assert.deepEqual(b.categories.map((c: any) => c.id), categoryIds);
@@ -1056,7 +1122,7 @@ test('Approved budgets can be created and revised when crypto.randomUUID is unav
     f.querySelector<HTMLInputElement>('[name=categoryAmount]')!.value = '1200';
     f.elements.reason.value = 'Fictional budget adjustment';
     submit(w, '[data-form=master]'); await flush();
-    saved = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);
+    saved = serverState();
     const revised = saved.budgets.find((x: any) => x.id === b.id);
     assert.equal(revised.categories[0].amount, 1200);
     assert.equal(revised.revisions[0].categories[0].amount, 1000);
@@ -1064,10 +1130,50 @@ test('Approved budgets can be created and revised when crypto.randomUUID is unav
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 
+test('Admin opens a budget; Finance adds funds to it from the Budgets page', async () => {
+  const w = await app();
+  const saved = () => serverState();
+  try {
+    await signIn(w); click(w, '[data-page=budgets]');
+    assert.equal(w.document.querySelector('[data-action=addFunds]'), null);
+    assert.match(w.document.querySelector('.budget-card')!.textContent!, /Closed budget/);
+    click(w, '[data-action=editBudget][data-id=b0]');
+    let f = w.document.querySelector<TestForm>('[data-form=master]')!;
+    change(w, 'masterBudgetType', 'Open');
+    f.elements.reason.value = 'Fictional running costs';
+    submit(w, '[data-form=master]'); await flush();
+    assert.equal(saved().budgets.find((b: any) => b.id === 'b0').type, 'Open', toastText(w));
+    await actor(w, 'fin');
+    click(w, '[data-page=budgets]');
+    const card = w.document.querySelector('[data-action=addFunds][data-id=b0]')!.closest('.budget-card')!;
+    assert.match(card.textContent!, /Open budget/);
+    assert.equal(card.querySelector('.budget-figures dt')!.textContent, 'Funds Added');
+    assert.equal(w.document.querySelector('[data-action=editBudget]'), null);
+    const before = saved().budgets.find((b: any) => b.id === 'b0');
+    click(w, '[data-action=addFunds][data-id=b0]');
+    f = w.document.querySelector<TestForm>('[data-form=budgetFunds]')!;
+    assert.ok(f, toastText(w));
+    f.querySelector<HTMLInputElement>('[name="fund:civil0"]')!.value = '1000';
+    click(w, '[data-action=addFundCategory]');
+    f.querySelector<HTMLInputElement>('[name=categoryName]')!.value = 'Fictional contingency';
+    f.querySelector<HTMLInputElement>('[name=categoryAmount]')!.value = '250';
+    f.elements.reason.value = 'Fictional approval FA-1';
+    submit(w, '[data-form=budgetFunds]'); await flush();
+    const b = saved().budgets.find((x: any) => x.id === 'b0');
+    assert.equal(b.categories.find((c: any) => c.id === 'civil0').amount, before.categories.find((c: any) => c.id === 'civil0').amount + 1000, toastText(w));
+    assert.deepEqual([b.categories.at(-1).name, b.categories.at(-1).amount], ['Fictional contingency', 250]);
+    assert.deepEqual(b.revisions.at(-1).added.map((c: any) => c.amount), [1000, 250]);
+    assert.equal(b.revisions.at(-1).reason, 'Fictional approval FA-1');
+    await actor(w, 'viewer');
+    click(w, '[data-page=budgets]');
+    assert.equal(w.document.querySelector('[data-action=addFunds]'), null);
+  } finally { w.close(); await w.happyDOM.abort(); }
+});
+
 test('Admin creates requests that go straight to Finance and adds further independent payments', async () => {
   const w = await app();
   try {
-    click(w, '[data-action=demo]'); click(w, '[data-page=requests]');
+    await signIn(w); click(w, '[data-page=requests]');
     assert.ok(w.document.querySelector('[data-action=import]'));
     click(w, '[data-action=newOrder]');
     let f = w.document.querySelector<TestForm>('[data-form=order]')!;
@@ -1079,7 +1185,7 @@ test('Admin creates requests that go straight to Finance and adds further indepe
     transfer.items.add(new w.File(['%PDF-1.4\nFictional evidence'], 'sample.pdf', { type: 'application/pdf' }));
     f.elements.files.files = transfer.files;
     submit(w, '[data-form=order]'); await wait(80);
-    let saved = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);
+    let saved = serverState();
     const order = saved.orders.at(-1), child = saved.requests.at(-1);
     assert.equal(order.po, 'ADMIN-POPULATION-PO', toastText(w));
     assert.equal(order.requestedBy, 'admin');
@@ -1092,7 +1198,7 @@ test('Admin creates requests that go straight to Finance and adds further indepe
     f = w.document.querySelector<TestForm>('[data-form=payment]')!;
     f.elements.percent.value = '20'; f.elements.amount.value = '200';
     submit(w, '[data-form=payment]'); await flush();
-    saved = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);
+    saved = serverState();
     assert.equal(saved.requests.at(-1).amount, 200, toastText(w));
     assert.equal(saved.requests.at(-1).status, 'Finance');
     assert.match(toastText(w), /submitted to Finance/);
@@ -1103,7 +1209,7 @@ test('Admin creates requests that go straight to Finance and adds further indepe
 test('Projects list and project pages show task progress; only Planning and Admin edit tasks', async () => {
   const w = await app();
   try {
-    click(w, '[data-action=demo]');
+    await signIn(w);
     await actor(w, 'fin');
     click(w, '.kpi-side > .workspace-actions [data-page=projects]');
     assert.equal(w.document.querySelector('#pageTitle')!.textContent, 'Projects');
@@ -1145,7 +1251,7 @@ test('Projects list and project pages show task progress; only Planning and Admi
     assert.ok(of.querySelector('[name=allocation_civil0]'));
     click(w, '[data-action=close]');
     await flush();
-    const before = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!).requests.length;
+    const before = serverState().requests.length;
     const payButton = w.document.querySelector('[data-action=projectPayment]')!;
     const orderId = payButton.dataset.id;
     click(w, payButton);
@@ -1157,7 +1263,7 @@ test('Projects list and project pages show task progress; only Planning and Admi
     fire(pf.elements.percent, new w.Event('input', { bubbles: true }));
     submit(w, '[data-form=payment]');
     await flush();
-    let saved = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);
+    let saved = serverState();
     assert.equal(saved.requests.length, before + 1, w.document.querySelector('#modal')!.textContent.slice(0, 300));
     assert.equal(saved.requests.at(-1).orderId, orderId);
     assert.equal(saved.requests.at(-1).status, 'Finance');
@@ -1186,7 +1292,7 @@ test('Projects list and project pages show task progress; only Planning and Admi
     choose(w, '.task-status', 'Done');
     await flush();
     assert.match(w.document.querySelector('.progress-figure')!.textContent, /^56%$/);
-    saved = JSON.parse(w.localStorage.getItem('ss-project-monitoring-demo-v1')!);
+    saved = serverState();
     assert.equal(saved.tasks.filter((t: any) => t.projectId === 'p1' && t.status === 'Done').length, 10);
     assert.ok(saved.audit.some((a: any) => a.action === 'task.save' && a.user === 'Project Planner'));
     // Delete with an in-page confirmation.
@@ -1210,13 +1316,13 @@ test('Projects list and project pages show task progress; only Planning and Admi
 
 test("Admin deletes payment requests and requests, reviews them on the Deleted page and restores them", async () => {
   // Fixed sample: r0 is Paid; one request holds only a draft payment request.
-  const seed = demoState();
+  const seed = sampleState();
   const paid = seed.requests.find((r) => r.status === "Paid")!;
   const paidOrder = seed.orders.find((o) => o.id === paid.orderId)!;
   const draftOrder = seed.orders.find((o) => seed.requests.filter((r) => r.orderId === o.id).every((r) => r.status === "Draft"))!;
   const draft = seed.requests.find((r) => r.orderId === draftOrder.id)!;
   const w = await app(seed);
-  const saved = () => JSON.parse(w.localStorage.getItem("ss-project-monitoring-demo-v1")!);
+  const saved = () => serverState();
   const deleteWith = async (action: string, reason: string) => {
     click(w, `[data-action=${action}]`);
     w.document.querySelector<HTMLInputElement>("[name=reason]")!.value = reason;
@@ -1224,7 +1330,7 @@ test("Admin deletes payment requests and requests, reviews them on the Deleted p
     await flush();
   };
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     const paidBefore = domain.kpis(saved()).paid;
     assert.ok(paidBefore >= paid.amount);
     assert.ok(w.document.querySelector("[data-sidebar=menu-button][data-page=deleted]"));
@@ -1291,7 +1397,7 @@ test("Admin deletes payment requests and requests, reviews them on the Deleted p
 test("Budgets page lists each approved budget; the Balance to request tab shows the balance amount", async () => {
   const w = await app();
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await actor(w, "fin");
     click(w, ".kpi-side > .workspace-actions [data-page=budgets]");
     assert.equal(w.document.querySelector("#pageTitle")!.textContent, "Budgets");
@@ -1321,7 +1427,7 @@ test("Browser Back and Forward move between portal pages, and the URL reopens th
   const title = () => w.document.querySelector("#pageTitle")!.textContent;
   const back = async () => { w.history.back(); await new Promise((r) => setTimeout(r, 30)); await flush(); };
   try {
-    click(w, "[data-action=demo]");
+    await signIn(w);
     await flush();
     assert.equal(w.location.hash, "#dashboard");
     click(w, "[data-page=projects]");
@@ -1349,7 +1455,7 @@ test("Browser Back and Forward move between portal pages, and the URL reopens th
   history.replaceState(null, "", location.href.split("#")[0] + "#budgets");
   const w2 = await app(undefined, undefined, { keepUrl: true });
   try {
-    click(w2, "[data-action=demo]");
+    await signIn(w2);
     await flush();
     assert.equal(w2.document.querySelector("#pageTitle")!.textContent, "Budgets");
     assert.equal(w2.location.hash, "#budgets");
@@ -1357,7 +1463,7 @@ test("Browser Back and Forward move between portal pages, and the URL reopens th
 });
 
 test("A live session signs out after 5 minutes of inactivity, never while active or visible, and the background refresh does not count", async () => {
-  const seed = demoState(), user = seed.users[0];
+  const seed = sampleState(), user = seed.users[0];
   const calls: { action: string | null; background: boolean }[] = [];
   const realNow = Date.now;
   let offset = 0;
@@ -1416,7 +1522,7 @@ test("A live session signs out after 5 minutes of inactivity, never while active
 });
 
 test("The background refresh tells the server it is not user activity", async () => {
-  const seed = demoState(), user = seed.users[0];
+  const seed = sampleState(), user = seed.users[0];
   const calls: { action: string | null; background: boolean }[] = [];
   const w = await app(null, async (url, options = {}) => {
     const action = new URL(url, "http://localhost:3000").searchParams.get("action");
@@ -1439,10 +1545,25 @@ test("The background refresh tells the server it is not user activity", async ()
   }
 }, 40000);
 
-test("Refreshing the page keeps the demo workspace open on the same page; signing out ends it", async () => {
+test("There is no demo: old demo data is cleared, and only a signed-in user sees the workspace", async () => {
+  // Sample data and a demo user left in this browser by an earlier version.
+  localStorage.setItem("ss-project-monitoring-demo-v1", JSON.stringify(sampleState()));
+  sessionStorage.setItem("demo-active", "1");
+  sessionStorage.setItem("demo-actor", "fin");
+  let w = await app(null, null, { reload: true });
+  try {
+    assert.equal(w.document.querySelector("#pageTitle")!.textContent, "Welcome back");
+    assert.equal(w.document.querySelector("[data-action=demo]"), null);
+    assert.doesNotMatch(w.document.body.textContent!, /demo|sample data/i);
+    assert.equal(localStorage.getItem("ss-project-monitoring-demo-v1"), null);
+    assert.equal(sessionStorage.getItem("demo-active"), null);
+    assert.equal(sessionStorage.getItem("demo-actor"), null);
+  } finally { w.close(); }
+});
+
+test("Refreshing the page keeps the signed-in user on the same page; signing out ends the session", async () => {
   let w = await app();
-  click(w, "[data-action=demo]");
-  await actor(w, "fin");
+  await signIn(w, "fin");
   click(w, "[data-page=requests]");
   await flush();
   w.close();
@@ -1450,8 +1571,8 @@ test("Refreshing the page keeps the demo workspace open on the same page; signin
   try {
     await flush();
     assert.equal(w.document.querySelector("#pageTitle")!.textContent, "Requests");
-    assert.equal(w.document.querySelector("#actor")!.dataset.value, "fin");
-    assert.equal(w.document.querySelector("[data-action=demo]"), null);
+    assert.match(w.document.querySelector(".profile-menu")!.textContent!, /Finance Officer/);
+    assert.equal(w.document.querySelector("#actor"), null);
     await signOut(w);
     assert.equal(w.document.querySelector("#pageTitle")!.textContent, "Welcome back");
   } finally { w.close(); }

@@ -3,13 +3,11 @@
 // Components call the guarded entry points (errors become toasts); dialog forms call the
 // submit* functions, which throw so the form can show the message.
 import { flushSync } from "react-dom";
-import { apply, migrateState, visibleState, supportingFile } from "../domain/domain.ts";
-import { demoState } from "../domain/demo.ts";
 import { api } from "./api.ts";
 import { IDLE_MINUTES } from "./idle.ts";
 import { csvExport, downloadPDF, readFiles, readPDF } from "./files.ts";
 import { importTemplate } from "./excel.ts";
-import { allowedPages, deletedRecord, paymentUpdateRows } from "./selectors.ts";
+import { deletedRecord, paymentUpdateRows } from "./selectors.ts";
 import { emptyAuditFilter } from "./store.ts";
 import type { Command, FileRef, MasterKind, State, TaskStatus, User } from "../domain/types.ts";
 import type {
@@ -23,15 +21,15 @@ interface SessionResponse { state: State; user: User }
 /** The actions every page, dialog and component calls (useApp().actions). */
 export type Actions = ReturnType<typeof createActions>;
 
-export const STORE_KEY = "ss-project-monitoring-demo-v1";
-const ACTOR_KEY = "demo-actor";
-// Set while this tab is in the demo workspace, so a page refresh reopens the demo (per tab,
-// like the chosen demo user) instead of the sign-in page.
-const DEMO_KEY = "demo-active";
-const session = {
-  get: (k: string) => { try { return sessionStorage.getItem(k); } catch { return null; } },
-  set: (k: string, v: string | null) => { try { if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch { /* storage unavailable */ } },
-};
+// The browser-only demo was removed. Its sample workspace and chosen demo user, left in a
+// browser by earlier versions, are cleared at start-up.
+function clearRetiredDemo() {
+  try {
+    localStorage.removeItem("ss-project-monitoring-demo-v1");
+    sessionStorage.removeItem("demo-actor");
+    sessionStorage.removeItem("demo-active");
+  } catch { /* storage unavailable */ }
+}
 
 export function createActions(store: Store) {
   const { get, set } = store;
@@ -65,37 +63,22 @@ export function createActions(store: Store) {
     if (busy) throw Error("Please wait for the current action");
     busy = true;
     try {
-      const s = get();
-      if (s.demo) {
-        const next = structuredClone(s.raw!);
-        apply(next, s.user!, a);
-        localStorage.setItem(STORE_KEY, JSON.stringify(next));
-        // The demo actor stays in the workspace (users are never removed).
-        const user = next.users.find((u: User) => u.id === s.user!.id)!;
-        set({ raw: next, user, state: visibleState(next, user) });
-      } else {
-        const out = await api<SessionResponse>("command", a);
-        set({ state: out.state, user: out.user });
-      }
+      const out = await api<SessionResponse>("command", a);
+      set({ state: out.state, user: out.user });
       return true;
     } finally {
       busy = false;
     }
   }
 
-  // ---- Start-up, refresh and cross-tab sync -------------------------------------------
+  // ---- Start-up and refresh ---------------------------------------------------------------
   async function boot(alive: () => boolean) {
-    // A refresh in the demo workspace returns to it.
-    if (session.get(DEMO_KEY)) {
-      enterDemo();
-      set({ boot: false });
-      return;
-    }
+    clearRetiredDemo();
     try {
       const r = await api<SessionResponse>("state");
       if (alive()) set({ boot: false, user: r.user, state: r.state });
       return;
-    } catch { /* not signed in, or no database or API: sign-in and demo still work */ }
+    } catch { /* not signed in, or no database or API: the sign-in page shows */ }
     if (alive()) set({ boot: false });
   }
 
@@ -103,25 +86,19 @@ export function createActions(store: Store) {
     const s = get();
     if (!s.user || s.modal || s.drawerOpen || $("[role=menu], [role=listbox]") || document.activeElement?.matches("input,select,textarea")) return;
     try {
-      if (s.demo) {
-        const saved = localStorage.getItem(STORE_KEY);
-        const raw: State = saved ? JSON.parse(saved) : get().raw;
-        set({ raw, state: visibleState(raw, get().user!) });
-      } else {
-        const r = await api<SessionResponse>("state", undefined, { background: true });
-        set({ state: r.state, user: r.user });
-      }
+      const r = await api<SessionResponse>("state", undefined, { background: true });
+      set({ state: r.state, user: r.user });
     } catch (e) {
       if ((e as Error).message === "Sign in required") sessionEnded();
     }
   }
 
-  // Signed-out views keep the theme and the demo data, and clear the workspace.
-  const SIGNED_OUT: Partial<AppState> = { demo: false, user: null, state: null, raw: null, page: "dashboard", drawerOpen: false };
+  // Signed-out views keep the theme and clear the workspace.
+  const SIGNED_OUT: Partial<AppState> = { user: null, state: null, page: "dashboard", drawerOpen: false };
 
   // The server ended the session (inactivity in another tab, or an Admin change).
   function sessionEnded() {
-    if (!get().user || get().demo) return;
+    if (!get().user) return;
     selected = null;
     returnPaymentId = null;
     loginView({ ...SIGNED_OUT, modal: null, loginNotice: "Your session has ended. Sign in again to continue." });
@@ -129,7 +106,7 @@ export function createActions(store: Store) {
 
   // Signed out after 5 minutes without activity (lib/idle.ts). Ends this browser's session.
   async function idleSignOut() {
-    if (!get().user || get().demo) return;
+    if (!get().user) return;
     selected = null;
     returnPaymentId = null;
     commit({ modal: null });
@@ -139,39 +116,16 @@ export function createActions(store: Store) {
 
   // The user is active but made no request: keep the server session alive.
   async function keepAlive() {
-    if (!get().user || get().demo) return;
+    if (!get().user) return;
     try { await api("session", {}); } catch (e) { if ((e as Error).message === "Sign in required") sessionEnded(); }
   }
 
-  function storageSync(e: StorageEvent) {
-    const s = get();
-    if (s.demo && e.key === STORE_KEY && e.newValue) {
-      const raw: State = JSON.parse(e.newValue);
-      const user = raw.users.find((u) => u.id === s.user!.id) || raw.users[0];
-      set({ raw, user, state: visibleState(raw, user), drawerOpen: false });
-    }
-  }
-
   // ---- Sign-in ------------------------------------------------------------------------
-  function enterDemo() {
-    let raw: State | null | undefined;
-    // JSON.parse(null) is null: no saved demo.
-    try { raw = JSON.parse(localStorage.getItem(STORE_KEY) as string); } catch { /* replaced below */ }
-    // A demo saved from older sample data is replaced with the current sample.
-    if (!raw || raw.sampleVersion !== demoState().sampleVersion) raw = demoState({ history: true });
-    migrateState(raw);
-    localStorage.setItem(STORE_KEY, JSON.stringify(raw));
-    const user = raw.users.find((u: User) => u.id === sessionStorage.getItem(ACTOR_KEY)) || raw.users[0];
-    session.set(DEMO_KEY, "1");
-    set({ demo: true, raw, user, state: visibleState(raw, user), loginNotice: "" });
-  }
-
   const loginView = (patch: Partial<AppState>) => set({ ...patch, loginSeq: get().loginSeq + 1 });
 
   // Sign-in is with Microsoft: the server sends the browser to Microsoft and back, and the
   // page then loads signed in (or with ?signin=<reason>, see signInResult).
   function signInWithMicrosoft() {
-    session.set(DEMO_KEY, null);
     location.assign("/api/auth/microsoft");
   }
 
@@ -186,28 +140,8 @@ export function createActions(store: Store) {
 
   async function logout() {
     await closeModal();
-    if (!get().demo) await api("logout", {});
-    session.set(DEMO_KEY, null);
+    await api("logout", {});
     loginView({ ...SIGNED_OUT, loginNotice: "" });
-  }
-
-  async function resetDemo() {
-    await closeModal();
-    const raw = demoState({ history: true });
-    localStorage.setItem(STORE_KEY, JSON.stringify(raw));
-    const user = raw.users[0];
-    set({ raw, user, state: visibleState(raw, user), drawerOpen: false });
-    toast("Demo data reset");
-  }
-
-  // Demo role switching is for testing only; it is not a secure login.
-  async function switchActor(id: string) {
-    await closeModal();
-    const s = get();
-    const user = s.raw!.users.find((u) => u.id === id)!;
-    sessionStorage.setItem(ACTOR_KEY, user.id);
-    const allowed = allowedPages(user);
-    set({ user, state: visibleState(s.raw!, user), page: allowed.includes(get().page) ? get().page : allowed[0], company: "", project: "", drawerOpen: false });
   }
 
   // ---- Navigation and list controls -----------------------------------------------------
@@ -323,7 +257,7 @@ export function createActions(store: Store) {
   function showModal<V extends ModalView>(view: V, props: ModalPropsMap[V] = {} as ModalPropsMap[V]) {
     const s = get();
     if (!s.modal && document.activeElement !== document.body) focusReturn = document.activeElement as HTMLElement | null;
-    set({ modal: { seq: ++modalSeq, view, props, snap: { state: s.state!, user: s.user!, demo: s.demo, raw: s.raw }, feedback: null } as Modal });
+    set({ modal: { seq: ++modalSeq, view, props, snap: { state: s.state!, user: s.user! }, feedback: null } as Modal });
   }
 
   async function closeModal() {
@@ -429,11 +363,8 @@ export function createActions(store: Store) {
   }
 
   async function fileDownload(b: FileQuery) {
-    const s = get();
     // URLSearchParams writes the numeric index as text.
-    const f = s.demo
-      ? supportingFile(s.raw!, s.user, b)
-      : (await api("file&" + new URLSearchParams({ id: b.id, kind: b.kind, index: b.index || 0, version: b.version || "", side: b.side || "data" } as Record<string, string>))).file;
+    const f = (await api("file&" + new URLSearchParams({ id: b.id, kind: b.kind, index: b.index || 0, version: b.version || "", side: b.side || "data" } as Record<string, string>))).file;
     downloadPDF(f);
   }
 
@@ -441,7 +372,7 @@ export function createActions(store: Store) {
   async function submitOrder(id: string, fd: FormData) {
     // The command payload: the form fields plus the files, allocations and first payment.
     const d: Record<string, any> = Object.fromEntries(fd);
-    const { state, demo, raw } = get();
+    const { state } = get();
     const old = id ? state!.orders.find((o) => o.id === id) : null;
     if (old) {
       d.companyId = old.companyId;
@@ -453,14 +384,9 @@ export function createActions(store: Store) {
     const files = (fd.getAll("files") as File[]).filter((x) => x.size);
     if (files.reduce((a, f) => a + f.size, 0) > 2000000) throw Error("Combined supporting PDFs must not exceed 2 MB");
     let keep: FileRef[] | undefined;
-    if (old && (!files.length || d.fileMode === "append")) {
-      if (demo) {
-        const rec = raw!.orders.find((o) => o.id === id)!;
-        keep = rec.amendment?.status === "Draft" ? rec.amendment.data.files : rec.files;
-      } else
-        keep = await Promise.all(source!.files!.map((_, i) =>
+    if (old && (!files.length || d.fileMode === "append"))
+      keep = await Promise.all(source!.files!.map((_, i) =>
           api<{ file: FileRef }>("file&id=" + id + "&kind=" + (old.amendment?.status === "Draft" ? "amendment" : "order") + "&index=" + i).then((r) => r.file)));
-    }
     d.files = files.length ? [...(d.fileMode === "append" ? keep || [] : []), ...(await Promise.all(files.map(readPDF)))] : keep || [];
     d.allocations = state!.budgets.find((b) => b.id === d.budgetId)!.categories
       .map((c) => ({ categoryId: c.id, amount: Number(fd.get("allocation_" + c.id)) }))
@@ -478,8 +404,7 @@ export function createActions(store: Store) {
     const d = Object.fromEntries(fd);
     await command({ type: id ? "request.edit" : "request.create", id, data: { ...d, orderId } });
     if (id) await command({ type: "request.submit", id });
-    const s = get();
-    await openRecord(id || (s.demo ? s.raw!.requests.at(-1)!.id : s.state!.requests.at(-1)!.id), "request");
+    await openRecord(id || get().state!.requests.at(-1)!.id, "request");
     toast(id ? "Payment request corrected and sent to Finance" : "Payment request submitted to Finance");
   }
 
@@ -530,7 +455,10 @@ export function createActions(store: Store) {
     // The master.save payload; its members depend on the kind.
     const record: Record<string, any> = { id: id || undefined, name: d.name };
     if (["companies", "projects"].includes(kind)) record.code = d.code;
-    if (kind === "budgets") record.currency = d.currency;
+    if (kind === "budgets") {
+      record.currency = d.currency;
+      record.type = d.type;
+    }
     if (kind === "projects" || kind === "budgets") record.companyId = old?.companyId || d.companyId;
     if (kind === "suppliers") record.email = d.email;
     if (kind === "currencies") {
@@ -548,6 +476,21 @@ export function createActions(store: Store) {
     await command({ type: "master.save", data: { kind, record, reason: d.reason } });
     await closeModal();
     toast("Master data saved");
+  }
+
+  // budget.addFunds: the amounts entered for existing categories, then the new categories.
+  async function submitFunds(id: string, fd: FormData, form: HTMLFormElement) {
+    const categories: { id?: string; name?: string; amount: number }[] = [];
+    for (const [key, value] of fd)
+      if (key.startsWith("fund:") && String(value).trim()) categories.push({ id: key.slice(5), amount: Number(value) });
+    for (const row of form.querySelectorAll<HTMLElement>("[data-category]"))
+      categories.push({
+        name: row.querySelector<HTMLInputElement>("[name=categoryName]")!.value,
+        amount: Number(row.querySelector<HTMLInputElement>("[name=categoryAmount]")!.value),
+      });
+    await command({ type: "budget.addFunds", id, data: { reason: fd.get("reason"), categories } });
+    await closeModal();
+    toast("Funds added");
   }
 
   async function submitTask(id: string, projectId: string, fd: FormData) {
@@ -593,10 +536,9 @@ export function createActions(store: Store) {
   return {
     get, toast, command,
     // Background work started by the app shell.
-    boot, poll, storageSync, drawerClosed, setDisclosure,
+    boot, poll, drawerClosed, setDisclosure,
     // Sign-in.
-    enterDemo: g(enterDemo), signInWithMicrosoft, signInResult, logout: g(logout), idleSignOut, keepAlive,
-    resetDemo: g(resetDemo), switchActor: g(switchActor, "success"),
+    signInWithMicrosoft, signInResult, logout: g(logout), idleSignOut, keepAlive,
     // Navigation and lists.
     navigate: g(navigate), setTab: g(setTab), setMasterTab: g(setMasterTab), toggleExpand: g(toggleExpand),
     openProject: g(openProject), backProjects: g(backProjects), toggleFilters: g(toggleFilters),
@@ -620,6 +562,7 @@ export function createActions(store: Store) {
     amendApprove: g(amendApprove),
     newProject: g(() => newProject()), editProject: g((id: string) => newProject(id)),
     newBudget: g(() => budgetForm()), editBudget: g((id: string) => budgetForm(id)),
+    addFunds: g((id: string) => showModal("budgetFunds", { id })),
     restorePage: g(restorePage),
     projectOrder: g(projectOrder), projectPayment: g(projectPayment),
     newTask: g((projectId: string) => taskForm(projectId)), editTask: g((id: string) => taskForm(null, id)),
@@ -635,7 +578,7 @@ export function createActions(store: Store) {
     newUser: g(() => showModal("userForm", {})), editUser: g((id: string) => showModal("userForm", { id })),
     unlock: g(unlock), fileDownload: g(fileDownload),
     // Form submissions.
-    submitOrder, submitPayment, submitReason, submitRestore, submitSupport, submitPay, submitMaster,
+    submitOrder, submitPayment, submitReason, submitRestore, submitSupport, submitPay, submitMaster, submitFunds,
     submitTask, submitTaskDelete, submitUser, submitSettings, previewImport, confirmImport: g(confirmImport),
     dispose: () => clearTimeout(toastTimer),
   };

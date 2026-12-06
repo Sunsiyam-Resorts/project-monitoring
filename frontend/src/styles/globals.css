@@ -7,7 +7,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/* Dark styles apply under data-theme="dark", except inside an area pinned to light (the sign-in page). */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *):not(:where([data-theme="light"], [data-theme="light"] *)));
 
 @font-face {
   font-family: "Inter";
@@ -24,7 +25,9 @@
   font-display: swap;
 }
 
-:root {
+:root,
+[data-theme="light"] {
+  color-scheme: light;
   --radius: 0.75rem;
   /* Light: pale canvas, white cards, dark ink. */
   --background: #eef1ec;

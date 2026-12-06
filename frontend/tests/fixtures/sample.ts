@@ -1,10 +1,11 @@
 import type {
   Approval, AuditEntry, Budget, Company, FileRef, HistoryEntry, Order, PaymentRequest, Project, Remark, Revision, State, Task,
-} from "./types.ts";
-import { emptyState, migrateState } from "./domain.ts";
-// demoState() is the fixed sample used by the workflow tests; the demo workspace
-// asks for demoState({ history: true }), which adds a fictional year of activity.
-export function demoState({ history = false }: { history?: boolean } = {}): State {
+} from "../../src/domain/types.ts";
+import { emptyState, migrateState } from "../../src/domain/domain.ts";
+// The fictional sample workspace the tests run on (explicitly fictional data; never live
+// records). sampleState({ history: true }) adds a fictional year of activity, as the UI
+// tests' in-memory portal server uses.
+export function sampleState({ history = false }: { history?: boolean } = {}): State {
   const s = emptyState();
   s.companies = [
     { id: "c1", name: "Sun Siyam Olhuveli" },
@@ -249,8 +250,6 @@ export function demoState({ history = false }: { history?: boolean } = {}): Stat
   s.sequence = 4;
   if (history) addSampleHistory(s, pdf);
   s.version = 1;
-  // Bump when the sample data changes: a saved demo with another value is replaced.
-  s.sampleVersion = 3;
   return migrateState(s);
 }
 

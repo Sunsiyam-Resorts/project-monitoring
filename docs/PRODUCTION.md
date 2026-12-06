@@ -53,7 +53,7 @@ Then:
 
 - [ ] Frontend `npm test`, `npm run typecheck` and `npm run build` pass; `npm run traces` was run if the workflow rules changed.
 - [ ] Backend `go vet ./...` and `go test ./...` pass.
-- [ ] The demo workspace was tried in a browser for the screens that changed.
+- [ ] The changed screens were tried in a browser, signed in to a test portal with fictional data.
 - [ ] New `.env` variables are listed in `.env.example` and in the pull request.
 - [ ] No secrets or real finance records in the diff.
 - [ ] The pull request is merged into `main` on GitHub.
@@ -129,7 +129,7 @@ The image is built while the old container keeps serving; the portal container i
 
 ```sh
 docker compose ps                                          # portal "healthy" (allow up to ~45 s)
-docker compose exec portal /app/portal healthcheck         # {"configured":true,"demo":false,"microsoft":true}
+docker compose exec portal /app/portal healthcheck         # {"configured":true,"microsoft":true}
 docker compose logs --since 5m portal                      # no errors
 ```
 
@@ -221,7 +221,6 @@ Copy backups off the server regularly; a backup on the same disk is lost with it
 - Edit code on the server, or `git reset --hard` / `git clean` there without knowing what is being discarded.
 - Change `POSTGRES_PASSWORD` in `.env` alone.
 - Publish the portal port beyond `127.0.0.1`, or add a Cloudflare "Cache Everything" rule for the hostname.
-- Use the demo workspace or demo role switching as a sign-in method; it is for testing only and is not secure login.
 - Put secrets or real finance records in GitHub, pull requests or chat messages.
 
 ## Troubleshooting

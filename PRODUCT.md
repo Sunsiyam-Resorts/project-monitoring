@@ -51,12 +51,12 @@ A purpose-built ledger for Sun Siyam's own approval contract, not a generic proc
 
 ## Capabilities and Constraints
 
-- Stack: Vite + React frontend (`frontend/`, strict TypeScript, no client router), shared stylesheets, Go backend (`backend/`), PostgreSQL. The workflow rules exist in Go (authoritative) and in TypeScript (`frontend/src/domain`, for the demo and on-screen figures), kept identical by the parity test. No new packages without reason.
+- Stack: Vite + React frontend (`frontend/`, strict TypeScript, no client router), shared stylesheets, Go backend (`backend/`), PostgreSQL. The workflow rules exist in Go (authoritative) and in TypeScript (`frontend/src/domain`, for on-screen figures), kept identical by the parity test. No new packages without reason.
 - Preserve sequence, audit, approved budgets, prior revisions, approval history and payment history. Issued references are permanent; counters never reset.
 - Paid records are immutable through the application. No partial settlement of a payment request.
 - Budget overruns warn and instruct to inform Finance; they never block.
 - Duplicate checks: same PO within a company; same invoice under the same supplier across companies.
-- Demo workspace: fictional, browser-local data with a role selector. It must always be labelled as demo and never described as secure login.
+- No demo workspace (removed December 2026): only users an Admin has added can sign in and see the portal.
 - Terminology is fixed by the approved contract: Company (portal label for property), order / main request (parent), payment request (child), Budget Utilized, Available Budget, Paid, Outstanding Payments, On Hold, Balance Payments Pending, Not received by Finance, My Actions.
 - Project progress is the share of each project's tasks that are Done; the Projects page and each project page show it.
 
@@ -70,7 +70,7 @@ A purpose-built ledger for Sun Siyam's own approval contract, not a generic proc
 ## Evidence on Hand
 
 - Approved workflow contract: `docs/SPECIFICATION.md`, `docs/REVIEW-1.md`; acceptance checks `docs/TESTING.md`; import rules `docs/IMPORTS.md`.
-- Demo data in `frontend/src/domain/demo.js` is fictional sample data only.
+- Test data in `frontend/tests/fixtures` is fictional sample data only.
 - No real finance records, customers, figures or credentials are in the repository and none may be added or invented.
 
 ## Product Principles
@@ -79,7 +79,7 @@ A purpose-built ledger for Sun Siyam's own approval contract, not a generic proc
 2. **Independence of approvals is visible.** Each payment request shows its own route, status and history; nothing suggests approval inherited from a parent or sibling.
 3. **Work queues first for operators.** Staff should immediately see what waits on them and act on it with few steps on a desktop.
 4. **History is never lost.** Revisions, returns, rejections and deletions add to the record; the interface shows prior states rather than hiding them.
-5. **Honest about scope.** Demo is labelled demo; capabilities not yet verified (e.g. live email, printer pagination) are not claimed.
+5. **Honest about scope.** Capabilities not yet verified (e.g. live email, printer pagination) are not claimed.
 
 ## Accessibility & Inclusion
 

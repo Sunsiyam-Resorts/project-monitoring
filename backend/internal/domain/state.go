@@ -64,6 +64,7 @@ type Budget struct {
 	ProjectID  *string     `json:"projectId"`
 	Currency   *string     `json:"currency"`
 	Rate       *float64    `json:"rate"`
+	Type       *string     `json:"type"` // Closed (also when absent) or Open
 	Categories []*Category `json:"categories"`
 	Revisions  []*Revision `json:"revisions"`
 	Extra      Extra
@@ -76,14 +77,17 @@ type Category struct {
 	Extra  Extra
 }
 
-// Revision keeps a budget's categories, currency and rate before a revision.
+// Revision keeps a budget's categories, currency, rate and type before a revision. Added
+// marks funds added to an open budget: the amounts added by category.
 type Revision struct {
 	At         *string     `json:"at"`
 	By         *string     `json:"by"`
 	Reason     *string     `json:"reason"`
 	Currency   *string     `json:"currency"`
 	Rate       *float64    `json:"rate"`
+	Type       *string     `json:"type"`
 	Categories []*Category `json:"categories"`
+	Added      []*Category `json:"added"`
 	Extra      Extra
 }
 

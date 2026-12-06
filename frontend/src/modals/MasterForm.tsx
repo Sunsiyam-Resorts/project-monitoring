@@ -1,8 +1,9 @@
 // Companies, projects, approved budgets (with revisions), suppliers and currencies.
 import { useState } from "react";
-import { randomId } from "../domain/domain.ts";
+import { BUDGET_TYPES, randomId } from "../domain/domain.ts";
 import { Icon } from "../components/Icon.tsx";
-import { Field, FieldGrid, FormSelect, Input, Section, TextArea, text } from "../components/ui.tsx";
+import { Field, FieldGrid, FormSelect, Help, Input, Section, TextArea, text } from "../components/ui.tsx";
+import { fmt } from "../lib/format.ts";
 import { Notice } from "../components/detail.tsx";
 import { Footer, Form } from "../components/Form.tsx";
 import { useApp, useData } from "../lib/store.ts";
@@ -20,12 +21,53 @@ type CategoryRow = Omit<Category, "amount"> & { amount: number | string };
 
 const named = (list: ReadonlyArray<{ id: string; name: string }>) => list.map((x) => ({ value: String(x.id), label: x.name }));
 
-const BudgetRow = ({ c }: { c: CategoryRow }) => (
+const BudgetRow = ({ c, amountLabel = "Approved category amount", placeholder = "Approved amount" }: { c: CategoryRow; amountLabel?: string; placeholder?: string }) => (
   <div className="category-row grid grid-cols-[minmax(0,1fr)_minmax(140px,220px)] gap-3 max-sm:grid-cols-1" data-category={c.id}>
     <ShadcnInput name="categoryName" defaultValue={text(c.name)} required placeholder="Category name" aria-label="Category name" />
-    <ShadcnInput name="categoryAmount" defaultValue={text(c.amount)} required type="number" min="0.01" step="0.01" placeholder="Approved amount" aria-label="Approved category amount" className="text-right tabular" />
+    <ShadcnInput name="categoryAmount" defaultValue={text(c.amount)} required type="number" min="0.01" step="0.01" placeholder={placeholder} aria-label={amountLabel} className="text-right tabular" />
   </div>
 );
+
+const BUDGET_TYPE_OPTIONS = BUDGET_TYPES.map((t) => ({ value: t, label: t === "Open" ? "Open · no spending limit" : "Closed · fixed approved budget" }));
+
+// Add funds to an open budget: more to existing categories, or new categories.
+export function BudgetFundsForm({ id }: ModalPropsMap["budgetFunds"]) {
+  const { actions } = useApp();
+  const { state } = useData();
+  const b = state.budgets.find((x) => x.id === id);
+  const [rows, setRows] = useState<CategoryRow[]>([]);
+  if (!b) return null;
+  const currency = b.currency || "USD";
+  return (
+    <Modal title={`Add funds · ${b.name}`}>
+      <Form kind="budgetFunds" data-id={id} onSubmit={(fd, form) => actions.submitFunds(id, fd, form)}>
+        <div className="grid gap-7">
+          <Section number="01" title={`Add to existing categories · ${currency}`} description="Enter an amount only for the categories that receive funds.">
+            <FieldGrid>
+              {b.categories.map((c) => (
+                <Field key={c.id} label={c.name}>
+                  <Input name={`fund:${c.id}`} type="number" min="0.01" step="0.01" placeholder="0.00" className="text-right tabular" />
+                  <Help>{`Now ${currency} ${fmt(c.amount)}`}</Help>
+                </Field>
+              ))}
+            </FieldGrid>
+          </Section>
+          <Section number="02" title="New categories · optional">
+            {rows.length ? <div id="fundCategories" className="grid gap-3">{rows.map((c) => <BudgetRow key={c.id} c={c} amountLabel="Amount to add" placeholder="Amount to add" />)}</div> : null}
+            <div>
+              <Button type="button" variant="outline" size="sm" data-action="addFundCategory" onClick={() => setRows((cs) => [...cs, { id: randomId(), name: "", amount: "" }])}><Icon name="plus" />Add category</Button>
+            </div>
+          </Section>
+          <Section number="03" title="Note">
+            <Field label="Note"><TextArea name="reason" required placeholder="Record why funds are added, for example the approval reference." /></Field>
+          </Section>
+        </div>
+        <BudgetHistory budget={b} />
+        <Footer label="Add funds" note="Open budget · no spending limit. The budget before this addition is kept in its history." />
+      </Form>
+    </Modal>
+  );
+}
 
 export function MasterForm({ kind, id }: ModalPropsMap["masterForm"]) {
   const { actions } = useApp();
@@ -44,6 +86,12 @@ export function MasterForm({ kind, id }: ModalPropsMap["masterForm"]) {
               <Field label="Name"><Input name="name" value={r?.name} required maxLength={150} /></Field>
               {["companies", "projects"].includes(kind) ? <Field label="Short code"><Input name="code" value={r?.code} required pattern="[A-Za-z0-9]{2,12}" maxLength={12} /></Field> : null}
               {kind === "budgets" ? <Field label="Budget currency"><FormSelect name="currency" id="masterCurrency" required defaultValue={r?.currency || "USD"} options={currencies} /></Field> : null}
+              {kind === "budgets" ? (
+                <Field label="Budget type">
+                  <FormSelect name="type" id="masterBudgetType" required defaultValue={r?.type === "Open" ? "Open" : "Closed"} options={BUDGET_TYPE_OPTIONS} />
+                  <Help>Finance and Admin can add funds to an open budget at any time.</Help>
+                </Field>
+              ) : null}
               {kind === "projects" || kind === "budgets" ? (
                 <Field label="Company">
                   <FormSelect name="companyId" id="masterCompany" required disabled={!!r} value={companyId} onValueChange={setCompanyId} options={named(state.companies)} />

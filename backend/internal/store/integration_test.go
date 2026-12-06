@@ -198,7 +198,7 @@ func TestPostgreSQLIntegration(t *testing.T) {
 
 	env := map[string]string{"ADMIN_USERNAME": "fictional.admin", "ADMIN_EMAIL": "Admin@Example.test", "ERP_SSO_SECRET": ssoSecret}
 	p := newPortal(t, url, env)
-	if r := p.call("GET", "action=config", "", ""); r.body != `{"configured":true,"demo":false,"microsoft":true}` {
+	if r := p.call("GET", "action=config", "", ""); r.body != `{"configured":true,"microsoft":true}` {
 		t.Fatalf("config: %s", r.body)
 	}
 

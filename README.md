@@ -5,7 +5,7 @@ Sun Siyam Group project monitoring portal for budgets, payment requests, Finance
 | Folder | What it is |
 | --- | --- |
 | [`backend/`](backend) | Go server: the API (`/api/index`), sign-in (Microsoft Entra ID and ERP single sign-on), PostgreSQL storage, the authoritative workflow rules, and serving the built frontend. |
-| [`frontend/`](frontend) | Vite + React user interface in TypeScript. It also carries a TypeScript copy of the workflow rules (`src/domain`) for the browser-only demo workspace and for on-screen figures. |
+| [`frontend/`](frontend) | Vite + React user interface in TypeScript. It also carries a TypeScript copy of the workflow rules (`src/domain`) for on-screen figures. |
 
 Both copies of the workflow rules must stay identical: `npm run traces` (in `frontend/`) records the TypeScript rules while their tests run, and the Go parity test replays those recordings. See [PORTAL.md](PORTAL.md) for running and testing locally.
 

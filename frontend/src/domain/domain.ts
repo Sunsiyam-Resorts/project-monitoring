@@ -1,5 +1,5 @@
 import type {
-  Budget, Category, Command, Company, Currency, FileRef, ImportUpdateCommand, MasterKind, Order, OrderFields,
+  Budget, BudgetType, Category, Command, Company, Currency, FileRef, ImportUpdateCommand, MasterKind, Order, OrderFields,
   OrderSnapshot, PaymentRequest, Project, Role, Stage, State, Supplier, Task, TaskStatus, User,
 } from './types.ts';
 import type { ImportKind } from './import-data.ts';
@@ -83,6 +83,12 @@ export const MASTER_KINDS: MasterKind[] = ["companies", "projects", "budgets", "
 export const masterKinds = (u: User | null | undefined): MasterKind[] =>
   !u || u.active === false ? [] : u.role === "Admin" ? MASTER_KINDS : u.role === "Finance" ? ["suppliers"] : [];
 export const canCreateRequests = (u: User | null | undefined): boolean => !!u && u.active !== false && ["Finance", "Admin"].includes(u.role);
+// Budget types: a Closed budget is a fixed approved amount that Admin revises; an Open budget
+// has no spending limit and Finance or Admin add funds to it whenever they need to.
+export const BUDGET_TYPES: BudgetType[] = ["Closed", "Open"];
+export const isOpenBudget = (b: Pick<Budget, "type"> | null | undefined): boolean => b?.type === "Open";
+export const canAddFunds = (u: User | null | undefined, b: Pick<Budget, "type" | "companyId">): boolean =>
+  isFinanceAdmin(u) && access(u, b.companyId) && isOpenBudget(b);
 /** Any record raised for a company by a user: an order, payment request or amendment. */
 export interface Requested { companyId: string; requestedBy: string }
 export const canManageRequest = (u: User | null | undefined, r: Requested): boolean => canCreateRequests(u) && access(u, r.companyId) &&
@@ -361,8 +367,10 @@ export function categoryUsed(s: State, budgetId: string, categoryId: string, exc
       ),
   );
 }
+// Category overrun warnings for an order; an open budget has no spending limit, so none.
 export function warnings(s: State, o: Order): string[] {
   const b = s.budgets.find((b) => b.id === o.budgetId)!;
+  if (isOpenBudget(b)) return [];
   return o.allocations
     .filter(
       (a) =>
@@ -1319,6 +1327,7 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
       need(currency, "Select budget currency");
       rec.currency = currency.id;
       rec.rate = prev?.currency === rec.currency ? prev!.rate : currency.rate;
+      rec.type = rec.type === "Open" ? "Open" : "Closed";
       if (prev) {
         need(text(d.reason), "Budget revision reason required");
         need(
@@ -1339,6 +1348,7 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
             reason: text(d.reason),
             currency: prev.currency,
             rate: prev.rate,
+            type: prev.type || "Closed",
             categories: structuredClone(prev.categories),
           },
         ];
@@ -1362,6 +1372,43 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
     entity = rec.id;
     company = rec.companyId;
     detail = `${kind}: ${rec.name}${d.reason ? " — " + d.reason : ""}`;
+  } else if (a.type === "budget.addFunds") {
+    // Finance and Admin add funds to an open budget: more to existing categories, or new
+    // categories. The budget as it was before is kept as a revision, with what was added.
+    need(isFinanceAdmin(u), "Finance or Admin required");
+    const b = s.budgets.find((x) => x.id === a.id);
+    need(b && access(u, b.companyId), "Budget not available");
+    need(isOpenBudget(b), "Funds can be added only to an open budget");
+    const reason = text(d.reason);
+    need(reason, "Note required");
+    need(Array.isArray(d.categories) && d.categories.length, "Add funds to at least one category");
+    const categories = structuredClone(b.categories), added: Category[] = [];
+    for (const x of d.categories) {
+      const amount = money(x?.amount);
+      need(positive(amount), "Each added amount must be more than zero");
+      const c = typeof x.id === "string" ? categories.find((y) => y.id === x.id) : undefined;
+      if (c) {
+        need(!added.some((y) => y.id === c.id), "Add to each category once");
+        c.amount = money(Number(c.amount) + amount);
+        added.push({ id: c.id, name: c.name, amount });
+      } else {
+        const name = text(x.name);
+        need(name, "Name each new category");
+        need(!categories.some((y) => norm(y.name) === norm(name)), "Category names must be unique");
+        const n = { id: randomId(), name, amount };
+        categories.push(n);
+        added.push({ ...n });
+      }
+    }
+    const total = money(added.reduce((n, c) => n + c.amount, 0));
+    b.revisions = [
+      ...(b.revisions || []),
+      { at, by: u.name, reason, currency: b.currency, rate: b.rate, type: b.type, categories: b.categories, added },
+    ];
+    b.categories = categories;
+    entity = b.id;
+    company = b.companyId;
+    detail = `${b.name}: ${b.currency} ${total} added — ${reason}`;
   } else if (a.type === "user.save") {
     need(u.role === "Admin", "Admin required");
     const x = d.record;

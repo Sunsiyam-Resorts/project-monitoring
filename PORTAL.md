@@ -16,9 +16,7 @@ go run ./cmd/portal    # http://127.0.0.1:3000
 
 For frontend work, also run `npm run dev` in `frontend/` and open http://127.0.0.1:5173: Vite reloads changes instantly and forwards `/api` to the backend on port 3000. Without Go installed, run the backend tools in Docker, for example `docker run --rm -v "$PWD/backend:/src" -w /src golang:1.25-alpine go test ./...`. `docker compose up -d --build` runs the complete portal with PostgreSQL, as on the server.
 
-Choose **Explore demo workspace** on the sign-in page. The demo uses labelled sample data and browser-local persistence; it runs entirely in the browser and never reaches the backend's database. The role selector lets you test separate actors; it is not authentication. Demo and live data are never mixed.
-
-For live login, copy `.env.example` to `.env` in the repository root (the backend reads it when started from `backend/`), configure PostgreSQL, the initial administrator and Microsoft sign-in, and restart. There are no committed default credentials. Users sign in with their Microsoft account (Microsoft Entra ID); an Admin must first add them in User Manager with that account's email. For local sign-in, register the redirect URI `http://localhost:3000/api/auth/microsoft/callback`, set `PUBLIC_URL=http://localhost:3000` and open the portal at http://localhost:3000 (see [deployment](docs/DEPLOYMENT.md), section 3).
+There is no demo workspace: only users an Admin has added can sign in. To sign in, copy `.env.example` to `.env` in the repository root (the backend reads it when started from `backend/`), configure PostgreSQL, the initial administrator and Microsoft sign-in, and restart. There are no committed default credentials. Users sign in with their Microsoft account (Microsoft Entra ID); an Admin must first add them in User Manager with that account's email. For local sign-in, register the redirect URI `http://localhost:3000/api/auth/microsoft/callback`, set `PUBLIC_URL=http://localhost:3000` and open the portal at http://localhost:3000 (see [deployment](docs/DEPLOYMENT.md), section 3).
 
 ## Included
 

@@ -6,6 +6,9 @@ export type Role = "Finance" | "Planning" | "Viewer" | "Admin";
 export type Stage = "Draft" | "Finance" | "On Hold" | "Documents Required" | "Paid" | "Rejected";
 export type TaskStatus = "To do" | "In progress" | "Done";
 export type MasterKind = "companies" | "projects" | "budgets" | "suppliers" | "currencies";
+/** Closed: a fixed approved budget that Admin revises. Open: Finance and Admin add funds at
+ * any time and spending has no limit. A budget without a type is Closed. */
+export type BudgetType = "Closed" | "Open";
 
 export interface Company { id: string; name: string; code: string }
 
@@ -27,14 +30,17 @@ export interface Task {
 
 export interface Category { id: string; name: string; amount: number }
 
-/** A budget's categories, currency and rate before a revision. */
+/** A budget's categories, currency, rate and type before a revision. `added` marks funds
+ * added to an open budget: the amounts added by category, in the budget currency. */
 export interface Revision {
   at: string;
   by: string;
   reason: string;
   currency?: string;
   rate?: number;
+  type?: BudgetType;
   categories: Category[];
+  added?: Category[];
 }
 
 export interface Budget {
@@ -44,6 +50,7 @@ export interface Budget {
   projectId: string;
   currency: string;
   rate: number;
+  type?: BudgetType;
   categories: Category[];
   revisions: Revision[];
 }
@@ -158,8 +165,8 @@ export interface Remark { by: string; at: string; text: string }
 
 export interface DocumentRequest { description: string; by: string; at: string; returnStatus: Stage }
 
-/** The payment of a request; `file` is the legacy single document. The demo sample's
- * payments have no `currency`. */
+/** The payment of a request; `file` is the legacy single document. Older payments
+ * may have no `currency`. */
 export interface Payment {
   amount: number;
   currency?: string;
@@ -239,8 +246,6 @@ export interface State {
   /** Only in visibleState for Admin: deleted records for the Deleted page. */
   deletedOrders?: Order[];
   deletedRequests?: PaymentRequest[];
-  /** Demo data only: the version of the bundled sample. */
-  sampleVersion?: number;
 }
 
 /** A workflow command sent to apply() (and to the API as action=command). */

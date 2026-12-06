@@ -1,6 +1,6 @@
 # PostgreSQL setup and developer handover
 
-The live portal uses PostgreSQL through the Go driver pgx (`backend/`). On the server, the `portal` container (see [DEPLOYMENT.md](DEPLOYMENT.md)) runs the application and API and connects to the `db` PostgreSQL container using `DATABASE_URL`, which `compose.yaml` sets. Browser demo data stays in browser storage and never seeds the live database.
+The live portal uses PostgreSQL through the Go driver pgx (`backend/`). On the server, the `portal` container (see [DEPLOYMENT.md](DEPLOYMENT.md)) runs the application and API and connects to the `db` PostgreSQL container using `DATABASE_URL`, which `compose.yaml` sets.
 
 ## Initial setup
 
@@ -23,7 +23,7 @@ The optional [database-example.sql](database-example.sql) creates the same table
 
 The workspace contains `version`, `companies`, `projects`, `budgets`, `suppliers`, `currencies`, `users`, `orders`, `requests`, `audit`, `locks`, `settings`, `counters` and the legacy `sequence` field. Users and relationships are application records inside JSONB, rather than separate SQL tables with foreign keys.
 
-- A company owns projects and approved budgets. Each budget holds categories, its saved currency/rate and earlier revisions.
+- A company owns projects and approved budgets. Each budget holds its type (`Closed`, the default when absent, or `Open`), categories, its saved currency/rate and earlier revisions; a revision made by adding funds to an open budget also lists what was added.
 - An order holds shared details, category allocations and supporting PDFs. A payment request points to its parent with `orderId` and has its own permanent reference, currency snapshot, approvals, history, remarks and payment evidence.
 - An order or payment request deleted by Admin keeps all its data and gains a `deleted` marker (when, by whom, reason; drafts deleted with their order also carry `withOrder`). Restoring moves that marker into `deletionHistory`. Every calculation ignores records with a `deleted` marker, and non-Admin state responses omit them.
 - Parent amendments retain proposals, prior effective values, decisions and supporting PDFs. Archived documents are downloaded only after company-access and active record-lock checks. General state responses omit PDF contents and authentication secrets.

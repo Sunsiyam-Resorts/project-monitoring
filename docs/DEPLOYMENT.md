@@ -84,7 +84,7 @@ Keep all values out of GitHub and chat messages. The application creates its own
 cd /opt/project-monitoring
 sudo docker compose up -d --build                        # the first build takes a few minutes
 sudo docker compose ps                                   # both services "healthy"
-sudo docker compose exec portal /app/portal healthcheck  # {"configured":true,"demo":false,"microsoft":true}
+sudo docker compose exec portal /app/portal healthcheck  # {"configured":true,"microsoft":true}
 sudo docker compose logs -f portal                       # follow the portal log
 ```
 

@@ -22,7 +22,7 @@ import { Budgets } from "./pages/Budgets.tsx";
 
 const PAGES: Record<Page, ComponentType> = { dashboard: Dashboard, projects: Projects, project: ProjectPage, budgets: Budgets, requests: Requests, master: MasterData, users: Users, audit: Audit, deleted: Deleted, settings: Settings };
 
-// Background behaviour: start-up, browser history for pages, 30-second refresh, cross-tab demo sync, the drawer on
+// Background behaviour: start-up, browser history for pages, 30-second refresh, the drawer on
 // wide screens, and page scroll motion. Menus, selects and dialogs (Radix) close themselves on Escape or outside clicks.
 function useWorkspaceEffects() {
   const { actions, store } = useApp();
@@ -34,19 +34,17 @@ function useWorkspaceEffects() {
     // The sidebar is a drawer below 768px (shadcn Sidebar); widening the window closes the drawer.
     const wide = window.matchMedia?.("(min-width: 768px)");
     const onWide = (e: MediaQueryListEvent) => { if (e.matches) actions.drawerClosed(); };
-    window.addEventListener("storage", actions.storageSync);
     wide?.addEventListener?.("change", onWide);
     const stopMotion = startPageMotion();
     // Sign a live session out after 5 minutes of inactivity (lib/idle.js).
     const idle = startIdleWatch({
-      active: () => { const s = store.get(); return Boolean(s.user) && !s.demo; },
+      active: () => Boolean(store.get().user),
       onIdle: actions.idleSignOut,
       keepAlive: actions.keepAlive,
     });
     return () => {
       alive = false;
       clearInterval(timer);
-      window.removeEventListener("storage", actions.storageSync);
       wide?.removeEventListener?.("change", onWide);
       stopMotion();
       idle.stop();
@@ -57,9 +55,9 @@ function useWorkspaceEffects() {
 }
 
 function Workspace() {
-  const { state, user, demo, page } = useAppState();
+  const { state, user, page } = useAppState();
   // Workspace renders only while signed in, when the workspace and user are set.
-  const data = useMemo(() => ({ state, user, demo }) as Data, [state, user, demo]);
+  const data = useMemo(() => ({ state, user }) as Data, [state, user]);
   const Page = PAGES[page] || Dashboard;
   return (
     <DataContext.Provider value={data}>

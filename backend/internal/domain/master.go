@@ -155,6 +155,11 @@ func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRe
 	} else {
 		rec["rate"] = dynNumber(currency.Rate)
 	}
+	if strictEqual(member(rec, "type"), "Open") {
+		rec["type"] = "Open"
+	} else {
+		rec["type"] = "Closed"
+	}
 	if prev == nil {
 		rec["revisions"] = []any{}
 		return
@@ -179,8 +184,82 @@ func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRe
 		"reason":     text(get(d, "reason")),
 		"currency":   dynString(prev.Currency),
 		"rate":       dynNumber(prev.Rate),
+		"type":       *strOr(prev.Type, ptr("Closed")),
 		"categories": toDyn(reflectValue(prev.Categories)),
 	})
+}
+
+// addFunds is budget.addFunds: Finance and Admin add funds to an open budget, more to
+// existing categories or new categories. The budget as it was before is kept as a
+// revision, with what was added.
+func (r *Rules) addFunds(s *State, u *User, a, d any, at string) (entity, company, detail any) {
+	need(isFinanceAdmin(u), "Finance or Admin required")
+	var b *Budget
+	for _, x := range s.Budgets {
+		if strictEqual(dynString(x.ID), get(a, "id")) {
+			b = x
+			break
+		}
+	}
+	need(b != nil && access(u, b.CompanyID), "Budget not available")
+	need(is(b.Type, "Open"), "Funds can be added only to an open budget")
+	reason := text(get(d, "reason"))
+	need(reason != "", "Note required")
+	list, ok := get(d, "categories").([]any)
+	need(ok && len(list) > 0, "Add funds to at least one category")
+	var categories []*Category
+	if b.Categories != nil {
+		categories = make([]*Category, len(b.Categories))
+		for i, c := range b.Categories {
+			categories[i] = clone(c)
+		}
+	}
+	added := []*Category{}
+	for _, x := range list {
+		amount := money(toNumber(opt(x, "amount")))
+		need(positive(amount), "Each added amount must be more than zero")
+		// Only a string id names an existing category; a new category row has none.
+		var c *Category
+		if id, isID := get(x, "id").(string); isID {
+			if categories == nil {
+				throw("Cannot read properties of undefined (reading 'find')")
+			}
+			for _, y := range categories {
+				if is(y.ID, id) {
+					c = y
+					break
+				}
+			}
+		}
+		if c == nil && categories == nil && text(get(x, "name")) != "" {
+			throw("Cannot read properties of undefined (reading 'some')")
+		}
+		if c != nil {
+			need(!slices.ContainsFunc(added, func(y *Category) bool { return sameStr(y.ID, c.ID) }), "Add to each category once")
+			c.Amount = ptr(money(num(c.Amount) + amount))
+			added = append(added, &Category{ID: c.ID, Name: c.Name, Amount: ptr(amount)})
+		} else {
+			name := text(get(x, "name"))
+			need(name != "", "Name each new category")
+			need(!slices.ContainsFunc(categories, func(y *Category) bool { return norm(dynString(y.Name)) == norm(name) }),
+				"Category names must be unique")
+			id := r.randomID()
+			categories = append(categories, &Category{ID: ptr(id), Name: ptr(name), Amount: ptr(amount)})
+			added = append(added, &Category{ID: ptr(id), Name: ptr(name), Amount: ptr(amount)})
+		}
+	}
+	total := 0.0
+	for _, c := range added {
+		total += *c.Amount
+	}
+	total = money(total)
+	b.Revisions = append(slices.Clone(b.Revisions), &Revision{
+		At: ptr(at), By: u.Name, Reason: ptr(reason), Currency: b.Currency, Rate: b.Rate, Type: b.Type,
+		Categories: b.Categories, Added: added,
+	})
+	b.Categories = categories
+	return dynString(b.ID), dynString(b.CompanyID),
+		tpl(b.Name) + ": " + tpl(b.Currency) + " " + numberToString(total) + " added — " + reason
 }
 
 // saveUser is user.save. The API sets the password hash and revokes sessions afterwards.

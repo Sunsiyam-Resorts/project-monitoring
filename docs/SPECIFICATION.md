@@ -32,6 +32,36 @@
   - Paid needs a payment type and a payment date no later than today, and releases a hold first; On Hold and Rejected need a remark as the reason.
   - Each row becomes the same actions taken one by one (release, remark, pay, hold or reject) with their usual checks, locks and audit entries, and the whole file is refused if any row fails.
 
+**Revision 7 (December 2026) supersedes everything below where they differ.**
+
+- **Budget types:** every budget is **Closed** or **Open**.
+  - Admin chooses the type when adding a budget and can change it when revising one (with the usual revision reason).
+  - A budget saved before this revision, or imported, is Closed.
+  - Each revision keeps the type the budget had before it.
+- **Closed** budgets follow the existing workflow: a fixed approved budget that only Admin revises; an order that takes a category past its approved amount shows the overrun warning.
+- **Open** budgets have no spending limit:
+  - Orders against them never show an overrun warning.
+  - The Budgets page shows no over-budget flag for them.
+  - Their approved amount is the total of the funds added so far, labelled Funds Added; Available Budget may go below zero.
+- **Adding funds:** Finance and Admin with access to the budget's company can add funds to an open budget at any time from the Budgets page (`budget.addFunds`).
+  - They can add an amount to any existing categories and add new categories, in the budget currency, with a mandatory note.
+  - Amounts must be above zero; funds can only be added, never reduced (a reduction is an Admin revision).
+  - The budget as it was before is kept as a revision listing what was added (`added`), so earlier amounts, history and dashboard trends stay intact.
+  - Each addition is audited as `budget.addFunds` with the budget, the total added and the note.
+  - The server refuses funds for a closed budget, from other roles, or for a budget outside the user's companies.
+- Dashboard totals count an open budget's funds like any approved budget.
+
+**Revision 8 (December 2026) supersedes everything below where they differ.**
+
+- **No demo:** the browser-only demo workspace and its role switching are removed. Only users an Admin has added can sign in (with Microsoft, or from the ERP) and see how the portal works; there is no other way in.
+- Sample data and a demo user that an earlier version left in a browser are deleted from its storage when the portal next opens.
+- The fictional sample workspace remains only as a fixture for the automated tests.
+- **Sign-in page:**
+  - The whole page is the portal's main green.
+  - On the left (hidden on phones), only the message "Every commitment. Every payment. One clear picture of every project.", with "project." shown as if selected
+  - On the right, a small white card: the Sun Siyam Project Monitoring logo centred at its top, then, aligned left, "Welcome back" and one line "Sign in to your project workspace with your Sun Siyam Microsoft account.", any sign-in notice, and the Sign in with Microsoft button, which carries the Microsoft logo in one colour.
+  - The page has no appearance button and always shows the light appearance; the appearance the user chose still applies once signed in.
+
 The approved first-review contract is documented in [REVIEW-1.md](REVIEW-1.md). It supersedes the earlier testing-release rules below where they differ, including Planning approvals, financial calculations, amendments, payment deletion, numbering and currencies.
 
 ## Temporary Admin data population access
@@ -108,7 +138,6 @@ Inactivity sign-out:
 - While the user is active, the browser sends a keep-alive at most once a minute, which silently renews the session on the server. The 30-second background refresh is marked `X-Portal-Background` and does not count, so it never keeps an idle session open.
 - The server enforces the same rule: each session expires 5 minutes after its last activity (`store.SessionIdleMinutes`). The browser signs out at 5 minutes, ends only that browser's session (`end-session`), and the sign-in screen says why.
 - A computer that sleeps longer than 5 minutes returns to the sign-in screen, even with the portal visible: time asleep is not counted as activity.
-- The browser-only demo has no session and is not signed out. Refreshing the page keeps the demo open in that tab, on the same page and demo user, until Sign out.
 
 ERP single sign-on: users signed in to the ERP open the portal from the ERP sidebar. The ERP signs a 60-second, single-use HMAC-SHA256 token with the user's email; the portal matches an existing active user by email (never creates one) and starts a normal session. By decision, this path trusts the ERP sign-in completely and skips the portal's Microsoft sign-in, so its security depends on the ERP's authentication and on the shared `ERP_SSO_SECRET`. This is acceptable because ERP sign-in uses Microsoft SSO with the Microsoft Authenticator enforced; if the ERP ever allows sign-in without enforced MFA (e.g. plain email/password), require the portal's Microsoft sign-in on this path. It is disabled when that secret is not set. Each ERP sign-in is audited as "Signed in via ERP".
 
@@ -135,6 +164,5 @@ View Payment Request displays a printable A4 document including main details, ch
 - Supporting PDFs are optional at parent creation and payment completion (Revision 3) and required only when Finance asks for additional documents. Combined parent supporting limit: 2 MB; each child payment PDF: 2 MB. These explicit release limits keep uploads below serverless request limits.
 - PDF contents are stored in PostgreSQL for the first testing release; they are fetched only by an authorised, lock-owning user and omitted from general state responses. Move to private object storage before substantial document volume.
 - Data is persisted as a JSONB workspace under one transactional lock: simple and atomic for initial testing, with limited high-volume concurrency. Normalised storage and incremental queries can be introduced after testing.
-- The server is a Go backend (`backend/`) that also serves the React interface (`frontend/`). The workflow rules are implemented in Go, which enforces them, and in TypeScript (`frontend/src/domain`), which the browser uses for the demo and on-screen figures; a parity test replays recordings of the TypeScript rules against Go so the two cannot drift apart.
-- The demo is not a secure multi-user service and never writes to the live database.
-- No live financial data is preloaded. Demo names, figures, references and evidence are samples.
+- The server is a Go backend (`backend/`) that also serves the React interface (`frontend/`). The workflow rules are implemented in Go, which enforces them, and in TypeScript (`frontend/src/domain`), which the browser uses for on-screen figures; a parity test replays recordings of the TypeScript rules against Go so the two cannot drift apart.
+- No live financial data is preloaded. The automated tests use a fictional sample workspace; its names, figures, references and evidence are samples.

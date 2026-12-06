@@ -15,12 +15,15 @@ import {
   projectProgress,
   masterKinds,
   MASTER_KINDS,
+  warnings,
+  isOpenBudget,
+  canAddFunds,
 } from "../src/domain/domain.ts";
-import { demoState } from "../src/domain/demo.ts";
+import { sampleState } from "./fixtures/sample.ts";
 import type { Budget, Command, Order, PaymentRequest, Role, Settings, State, User } from "../src/domain/types.ts";
 const now = Date.parse("2026-10-14T12:00:00Z");
 function setup() {
-  const s = demoState();
+  const s = sampleState();
   s.orders = [];
   s.requests = [];
   s.audit = [];
@@ -429,6 +432,72 @@ test("Budget revisions keep prior approved values and demand reason", () => {
   });
   assert.equal(x.s.budgets[0].revisions[0].categories[0].amount, 900000);
 });
+test("Budgets are Closed unless Admin makes them Open; the type is kept in revisions", () => {
+  const x = setup();
+  x.run(x.admin, "master.save", null, {
+    kind: "budgets",
+    record: { name: "Open works", companyId: "c1", projectId: "p1", currency: "USD", type: "Unknown", categories: [{ id: "k1", name: "Works", amount: 10 }] },
+  });
+  assert.equal(x.s.budgets.at(-1)!.type, "Closed");
+  const b = structuredClone(x.s.budgets[0]);
+  assert.equal(isOpenBudget(b), false);
+  b.type = "Open";
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Running costs budget" });
+  assert.equal(x.s.budgets[0].type, "Open");
+  assert.equal(x.s.budgets[0].revisions.at(-1)!.type, "Closed");
+  assert.throws(() => x.run(x.finance, "master.save", null, { kind: "budgets", record: { ...b, type: "Closed" }, reason: "x" }), /suppliers only/);
+});
+test("Open budgets take funds from Finance or Admin at any time and have no spending limit", () => {
+  const x = setup();
+  x.o.allocations = [{ categoryId: "civil0", amount: 2000000 }];
+  x.o.total = 2000000;
+  approve(x);
+  assert.equal(warnings(x.s, x.o).length, 1);
+  const add = (u: User, data: unknown) => x.run(u, "budget.addFunds", "b0", data);
+  const funds = { reason: "Board top-up", categories: [{ id: "civil0", amount: 100000 }, { name: "Contingency", amount: 50000.004 }] };
+  assert.throws(() => add(x.finance, funds), /only to an open budget/);
+  assert.equal(canAddFunds(x.finance, x.s.budgets[0]), false);
+  const b = structuredClone(x.s.budgets[0]);
+  b.type = "Open";
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Open budget" });
+  // No spending limit: an open budget never warns of an overrun.
+  assert.deepEqual(warnings(x.s, x.o), []);
+  assert.ok(canAddFunds(x.finance, x.s.budgets[0]) && canAddFunds(x.admin, x.s.budgets[0]));
+  for (const u of [x.viewer, x.planner]) {
+    assert.equal(canAddFunds(u, x.s.budgets[0]), false);
+    assert.throws(() => add(u, funds), /Finance or Admin/);
+  }
+  const outsider = { ...x.finance, id: "fin-c2", groupAccess: false, companies: ["c2"] };
+  assert.equal(canAddFunds(outsider, x.s.budgets[0]), false);
+  assert.throws(() => add(outsider, funds), /Budget not available/);
+  assert.throws(() => add(x.finance, { ...funds, reason: " " }), /Note required/);
+  assert.throws(() => add(x.finance, { reason: "x", categories: [] }), /at least one category/);
+  assert.throws(() => add(x.finance, { reason: "x", categories: [{ id: "civil0", amount: 0.001 }] }), /more than zero/);
+  assert.throws(() => add(x.finance, { reason: "x", categories: [{ id: "civil0", amount: 1 }, { id: "civil0", amount: 2 }] }), /each category once/);
+  assert.throws(() => add(x.finance, { reason: "x", categories: [{ name: " civil  works", amount: 1 }] }), /unique/);
+  assert.throws(() => add(x.finance, { reason: "x", categories: [{ name: "", amount: 1 }] }), /Name each new category/);
+  const before = kpis(x.s, "c1", "p1").budget;
+  add(x.finance, funds);
+  const after = x.s.budgets[0];
+  assert.equal(after.categories.find((c) => c.id === "civil0")!.amount, 1000000);
+  assert.equal(after.categories.at(-1)!.name, "Contingency");
+  assert.equal(after.categories.at(-1)!.amount, 50000);
+  assert.equal(kpis(x.s, "c1", "p1").budget, money(before + 150000));
+  const rev = after.revisions.at(-1)!;
+  assert.equal(rev.reason, "Board top-up");
+  assert.equal(rev.by, x.finance.name);
+  assert.equal(rev.type, "Open");
+  assert.equal(rev.categories.find((c) => c.id === "civil0")!.amount, 900000);
+  assert.deepEqual(rev.added!.map((c) => [c.name, c.amount]), [["Civil Works", 100000], ["Contingency", 50000]]);
+  const log = x.s.audit.at(-1)!;
+  assert.equal(log.action, "budget.addFunds");
+  assert.equal(log.companyId, "c1");
+  assert.equal(log.detail, "Approved BOQ 2026: USD 150000 added — Board top-up");
+  // Admin can close it again; then funds are refused and overruns warn once more.
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: { ...structuredClone(after), type: "Closed" }, reason: "Closed at year end" });
+  assert.throws(() => add(x.admin, funds), /only to an open budget/);
+  assert.equal(warnings(x.s, x.o).length, 1);
+});
 test("Admin manages all master data; Finance manages suppliers only; only Admin manages users and settings", () => {
   const x = setup();
   x.run(x.admin, "master.save", null, { kind: "companies", record: { name: "Admin Co", code: "ACO" } });
@@ -795,7 +864,7 @@ test("Company/project numbering is independent, immutable and counters cannot be
   assert.equal(x.r.number, old);
 });
 test("Migration is idempotent, keeps legacy references, documents and audit, and retires the approval workflow", () => {
-  const s = demoState();
+  const s = sampleState();
   s.version = 1;
   delete s.counters;
   delete (s.settings as Partial<Settings>).orderFormat;
@@ -924,7 +993,7 @@ test('Held cross-currency requests remain visible in currency stats and never ov
 });
 
 test("KPI trend is a year-to-date monthly series rebuilt from commitment dates and budget revisions", () => {
-  const s = demoState();
+  const s = sampleState();
   const at = Date.parse("2026-11-05T12:00:00Z");
   const trend = kpiTrend(s, "", "", { now: at });
   const k = kpis(s);
@@ -955,7 +1024,7 @@ test("KPI trend is a year-to-date monthly series rebuilt from commitment dates a
 });
 
 test("KPI trends over the demo's year of history end at the current figures for every tile", () => {
-  const s = demoState({ history: true });
+  const s = sampleState({ history: true });
   const at = Date.parse("2026-11-05T12:00:00Z");
   for (const [company, project] of [["", ""], ["c1", ""], ["c2", "p3"], ["c3", "p4"]]) {
     const trend = kpiTrend(s, company, project, { now: at });
@@ -1089,7 +1158,7 @@ test("A request with processed payment requests cannot be deleted; its drafts go
 });
 
 test("Requester is combined into Finance: migration moves those users to Finance with an audit entry", () => {
-  const s = demoState();
+  const s = sampleState();
   const before = s.audit.length;
   s.users.push({ id: "oldreq", name: "Old Requester", username: "oldreq", email: "oldreq@example.test", role: "Requester" as string as Role, companies: ["c1"], active: true });
   migrateState(s, now);

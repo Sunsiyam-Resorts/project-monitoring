@@ -94,12 +94,20 @@ export function BudgetHistory({ budget }: { budget?: Partial<Pick<Budget, "revis
     <MoreDetails title="Previous budget versions" count={budget.revisions.length}>
       {budget.revisions.map((v, i) => {
         const currency = v.currency || "USD", rate = v.rate || 1;
-        const heading = `${date(v.at)} · ${text(v.by)}`;
+        const heading = `${date(v.at)} · ${text(v.by)}${v.added ? " · Funds added" : ""}`;
         return (
           <RegionLabel.Provider key={i} value={heading}>
             <DetailSection title={heading} className="mt-2 pt-4">
+              {v.added ? (
+                <p className="text-[13px] font-semibold">
+                  {`Added ${currency} ${fmt(v.added.reduce((n, c) => n + Number(c.amount), 0))}: ${v.added.map((c) => `${c.name} +${fmt(c.amount)}`).join(", ")}`}
+                </p>
+              ) : null}
               <p className="text-[13px]">{v.reason}</p>
-              <p className="text-xs text-muted-foreground">{`Saved exchange rate: 1 USD = ${fmt(rate)} ${currency}`}</p>
+              <p className="text-xs text-muted-foreground">
+                {`${v.type ? `${v.type} budget · ` : ""}Saved exchange rate: 1 USD = ${fmt(rate)} ${currency}`}
+              </p>
+              {v.added ? <p className="text-xs text-muted-foreground">The amounts below are the budget before these funds were added.</p> : null}
               <DataTable containerClassName="rounded-xl border border-border">
                 <TableHeader><TableRow><TableHead scope="col">Category</TableHead><TableHead scope="col" className="text-right">{`Approved ${currency}`}</TableHead><TableHead scope="col" className="text-right">USD equivalent</TableHead></TableRow></TableHeader>
                 <TableBody>{v.categories.map((c, j) => <TableRow key={j}><TableCell>{c.name}</TableCell><TableCell className="text-right">{`${currency} ${fmt(c.amount)}`}</TableCell><TableCell className="text-right">{`USD ${fmt(c.amount / rate)}`}</TableCell></TableRow>)}</TableBody>

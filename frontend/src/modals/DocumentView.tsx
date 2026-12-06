@@ -17,7 +17,7 @@ const BOXED = "rounded-xl border border-border";
 
 export function DocumentView({ id, generatedAt }: ModalPropsMap["documentView"]) {
   const { actions } = useApp();
-  const { state, demo } = useData();
+  const { state } = useData();
   const r = state.requests.find((r) => r.id === id);
   const o = r && state.orders.find((o) => o.id === r.orderId);
   if (!r || !o) return null;
@@ -75,7 +75,7 @@ export function DocumentView({ id, generatedAt }: ModalPropsMap["documentView"])
         ) : null}
         <SupportingReferences o={o} r={r} />
         <ReviewHistory history={r.history} />
-        <div className="docfooter mt-4 border-t border-border pt-3 text-[10px] text-muted-foreground">{`System-generated document · ${r.number} · Generated ${date(generatedAt)}${demo ? " · DEMO SAMPLE — FOR TESTING ONLY" : ""}`}</div>
+        <div className="docfooter mt-4 border-t border-border pt-3 text-[10px] text-muted-foreground">{`System-generated document · ${r.number} · Generated ${date(generatedAt)}`}</div>
       </article>
     </Modal>
   );

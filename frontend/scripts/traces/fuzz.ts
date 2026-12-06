@@ -59,7 +59,7 @@ function fixture() {
   s.companies.push({ id: 'c1', name: 'Fictional Lagoon Resort', code: 'FLR' }, { id: 'c2', name: 'Fictional Reef Hotel', code: 'FRH' });
   s.projects.push({ id: 'p1', companyId: 'c1', name: 'Villa Upgrade', code: 'VU' }, { id: 'p2', companyId: 'c1', name: 'Spa Build', code: 'SB' }, { id: 'p3', companyId: 'c2', name: 'Jetty Repair', code: 'JR' });
   s.budgets.push(
-    { id: 'b1', companyId: 'c1', projectId: 'p1', name: 'Villa budget', currency: 'USD', rate: 1, categories: [{ id: 'k1', name: 'Civil', amount: 50000 }, { id: 'k2', name: 'MEP', amount: 20000 }], revisions: [] },
+    { id: 'b1', companyId: 'c1', projectId: 'p1', name: 'Villa budget', currency: 'USD', rate: 1, type: 'Open', categories: [{ id: 'k1', name: 'Civil', amount: 50000 }, { id: 'k2', name: 'MEP', amount: 20000 }], revisions: [] },
     { id: 'b2', companyId: 'c1', projectId: 'p2', name: 'Spa budget', currency: 'MVR', rate: 15.42, categories: [{ id: 'k3', name: 'Fit-out', amount: 300000 }], revisions: [] },
     { id: 'b3', companyId: 'c2', projectId: 'p3', name: 'Jetty budget', currency: 'USD', rate: 1, categories: [{ id: 'k4', name: 'Marine', amount: 80000 }], revisions: [] },
   );
@@ -235,7 +235,7 @@ function step(s: Loose) {
   const r = s.requests.length ? pick(s.requests) : null;
   const kind = pick(['order.create', 'order.create', 'request.create', 'request.create', 'request.edit', 'request.submit', 'request.submit', 'flow', 'flow', 'flow',
     'order.amend', 'amendment', 'amendment', 'order.reject', 'order.delete', 'request.delete', 'restore', 'master', 'master', 'user.save', 'task', 'settings',
-    'import', 'import', 'lockunlock', 'weird', 'view', 'file']);
+    'import', 'import', 'lockunlock', 'weird', 'view', 'file', 'funds', 'funds']);
   switch (kind) {
     case 'order.create': {
       const d = orderData(s);
@@ -303,6 +303,23 @@ function step(s: Loose) {
       return run(s, actor, { type: t.orderId ? 'request.restore' : 'order.restore', id: t.id });
     }
     case 'master': return run(s, chance(0.7) ? pick(s.users.filter((x: Loose) => ['Finance', 'Admin'].includes(x.role))) : user, masterCommand(s));
+    case 'funds': {
+      // Adding funds to a budget: open or closed, valid or malformed additions.
+      const open = s.budgets.filter((x: Loose) => x.type === 'Open');
+      const b: Loose = open.length && chance(0.7) ? pick(open) : s.budgets.length && chance(0.9) ? pick(s.budgets) : { id: pick(['nope', undefined]) };
+      const actor = chance(0.7) ? pick(s.users.filter((x: Loose) => ['Finance', 'Admin'].includes(x.role))) : user;
+      const ids = (b.categories || []).map((c: Loose) => c.id);
+      const categories = chance(0.5) ? [{ id: pick(ids), amount: pick([100, '250.5', 1000.126]) }, { name: 'Fictional reserve ' + int(1, 99), amount: 300 }] : pick<unknown>([
+        [{ id: pick([...ids, 'kz', 5]), amount: pick([100, '250.5', 0, -5, 0.004, 'x', 1000.126]) }],
+        [{ id: ids[0], amount: 10 }, { id: ids[0], amount: 20 }],
+        [{ name: pick(['Contingency', ' civil ', '', undefined, 'Fit-out', 'MEP', 'Extra']), amount: pick([500, 1]) }],
+        [{ id: ids[0], amount: 75 }, { name: 'Fictional reserve ' + int(1, 9), amount: 300 }],
+        [{ name: 'Same', amount: 1 }, { name: ' same ', amount: 2 }],
+        [], 'none', [null], [5], undefined,
+      ]);
+      const data = chance(0.95) ? { reason: chance(0.7) ? 'Fictional top-up' : pick(['', '  ', undefined, 5]), categories } : pick([null, 'text']);
+      return run(s, actor, { type: 'budget.addFunds', id: b.id, data });
+    }
     case 'user.save': return run(s, user.role === 'Admin' || chance(0.3) ? user : s.users[0], userCommand(s));
     case 'task': {
       const actor = chance(0.7) ? pick(s.users.filter((x: Loose) => ['Planning', 'Admin'].includes(x.role))) : user;
@@ -363,8 +380,8 @@ function masterCommand(s: Loose) {
   if (kind === 'budgets') {
     record = prev
       ? { ...prev, categories: chance(0.8) ? prev.categories.map((c: Loose) => ({ ...c, amount: Number(c.amount) + pick([0, 1000, -10]) })).concat(chance(0.3) ? [{ id: 'kn' + int(1, 9), name: 'Extra', amount: 500 }] : []) : prev.categories.slice(1),
-          currency: pick([prev.currency, prev.currency, 'EUR', undefined]), companyId: chance(0.9) ? prev.companyId : 'c2' }
-      : { name: 'Fictional budget ' + int(1, 9), companyId: 'c1', projectId: pick(['p1', 'p2', 'p3']), currency: pick(['USD', 'MVR', undefined, 'XXX']),
+          currency: pick([prev.currency, prev.currency, 'EUR', undefined]), companyId: chance(0.9) ? prev.companyId : 'c2', type: pick([prev.type, prev.type, 'Open', 'Closed', 'open', undefined]) }
+      : { name: 'Fictional budget ' + int(1, 9), companyId: 'c1', projectId: pick(['p1', 'p2', 'p3']), currency: pick(['USD', 'MVR', undefined, 'XXX']), type: pick(['Open', 'Closed', undefined, 5]),
           categories: pick([[{ id: 'kn1', name: 'Works', amount: 1000 }], [{ id: 'kn2', name: 'A', amount: '200' }, { id: 'kn3', name: 'a', amount: 1 }], [], [{ name: 'NoId', amount: 1 }], [{ id: 'kn4', name: '', amount: 5 }], [{ id: 'kn5', name: 'Neg', amount: -5 }]]) };
   }
   if (!chance(0.95)) record.name = pick(['', '   ', undefined]);

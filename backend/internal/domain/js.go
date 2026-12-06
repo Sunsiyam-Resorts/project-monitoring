@@ -1,7 +1,7 @@
 package domain
 
 // JavaScript semantics that the workflow rules depend on. The rules were written in
-// JavaScript (frontend/src/domain/domain.js, which still runs the browser demo); these
+// JavaScript (frontend/src/domain/domain.ts, which the browser uses for on-screen figures); these
 // helpers reproduce the exact language behaviour the Go port needs, so that both copies
 // give the same results, messages and stored values.
 

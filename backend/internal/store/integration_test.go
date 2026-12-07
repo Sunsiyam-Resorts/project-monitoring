@@ -249,7 +249,7 @@ func TestPostgreSQLIntegration(t *testing.T) {
 	company := *state().Companies[0].ID
 	p.command(cookie, `{"type":"master.save","data":{"kind":"projects","record":{"name":"Fictional Villas","code":"FV","companyId":"`+company+`"}}}`)
 	project := *state().Projects[0].ID
-	p.command(cookie, `{"type":"master.save","data":{"kind":"budgets","record":{"name":"Fictional budget","companyId":"`+company+`","projectId":"`+project+`","currency":"USD","categories":[{"id":"cat-1","name":"Civil","amount":100000}]}}}`)
+	p.command(cookie, `{"type":"master.save","data":{"kind":"budgets","record":{"name":"Fictional budget","companyId":"`+company+`","projectId":"`+project+`","currency":"USD","date":"2026-01-01","categories":[{"id":"cat-1","name":"Civil","amount":100000}]}}}`)
 	s = state()
 	order := func(po string) string {
 		return `{"type":"order.create","data":{"companyId":"` + company + `","projectId":"` + project + `","budgetId":"` + *s.Budgets[0].ID +

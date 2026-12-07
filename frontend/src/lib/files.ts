@@ -46,14 +46,17 @@ export function csvCell(x: unknown) {
   return '"' + v.replaceAll('"', '""') + '"';
 }
 
-export function csvExport(state: State, company: string, project: string) {
+// With a budget chosen, the one row is that budget's project, named "Project · Budget",
+// with the budget's figures.
+export function csvExport(state: State, company: string, project: string, budgetId = "") {
+  const budget = budgetId ? state.budgets.find((b) => b.id === budgetId) : undefined;
   const rows = [
     ["Company", "Project", "Approved Budget USD", "Budget Utilized USD", "Available USD", "Paid USD", "Outstanding Payments USD", "Balance Payments Pending USD", "On Hold USD"],
     ...state.projects
-      .filter((p) => (!company || p.companyId === company) && (!project || p.id === project))
+      .filter((p) => (!company || p.companyId === company) && (!project || p.id === project) && (!budget || p.id === budget.projectId))
       .map((p) => {
-        const k = kpis(state, p.companyId, p.id);
-        return [nameOf(state, "companies", p.companyId), p.name, k.budget, k.commitment, k.available, k.paid, k.outstanding, k.balance, k.hold];
+        const k = kpis(state, p.companyId, p.id, budget?.id);
+        return [nameOf(state, "companies", p.companyId), budget ? `${p.name} · ${budget.name}` : p.name, k.budget, k.commitment, k.available, k.paid, k.outstanding, k.balance, k.hold];
       }),
   ];
   const csv = rows.map((r) => r.map(csvCell).join(",")).join("\r\n");

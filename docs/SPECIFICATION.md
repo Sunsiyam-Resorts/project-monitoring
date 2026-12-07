@@ -71,6 +71,24 @@
   - The audit entry of the revision lists the deleted categories.
   - A budget keeps at least one category.
 
+**Revision 10 (December 2026) supersedes everything below where they differ.**
+
+- **Posting dates:** every figure on the dashboard trends follows the date a record is posted, not the day it was entered.
+  - **Budget date:** each approved budget has a budget date, the posting date of its approval. Admin enters it when adding a budget (in the Master Data budget form or the Budget date column of a budget import, DD/MM/YYYY). It is required whenever a budget is saved, so a budget saved before this revision gets one at its next revision.
+  - **Revision date:** each revision has its own posting date, entered with its reason. Funds added to an open budget have one too, entered with the note.
+  - Dates are no later than today. A revision or addition of funds is not dated before the budget date or before an earlier dated revision, and the budget date is not after any dated revision. The server refuses anything else.
+  - The revision keeps when it was saved (`at`), its posting date (`date`) and the budget date before it (`budgetDate`). The Budgets page and budget history show both dates.
+- **Trends:**
+  - A budget counts from its budget date, and each revision or addition of funds from its posting date. A budget without a budget date counts from 1 January, and a revision without a posting date from when it was saved.
+  - An order counts as utilized from the earliest request date of its payment requests sent to Finance, or from its commitment time when none has a date.
+  - A payment request counts from its request date and as paid from its payment date. A payment dated before its request counts as requested on the payment date.
+  - Holds, releases and rejections have no posting date and count from when they were recorded.
+  - A date after today counts today, so the last value still equals the figure shown. A month's value is taken just before the next month starts, so a posting dated the 1st falls in its own month.
+- **Budget filter:** the Dashboard has a Budget filter beside the Project filter (blank option "All budgets").
+  - It lists the budgets of the chosen project, or of every project in scope with each budget named "Budget · Project".
+  - Choosing a budget also selects its project. Choosing another project, all projects or another company clears it.
+  - While a budget is chosen, every Dashboard figure, trend, breakdown and the activity list counts only that budget and the orders charged to it, as does Export summary (one row, named "Project · Budget").
+
 The approved first-review contract is documented in [REVIEW-1.md](REVIEW-1.md). It supersedes the earlier testing-release rules below where they differ, including Planning approvals, financial calculations, amendments, payment deletion, numbering and currencies.
 
 ## Temporary Admin data population access

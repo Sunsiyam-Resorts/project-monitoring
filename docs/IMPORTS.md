@@ -21,9 +21,9 @@ Imports create new records only, apart from payment updates (below). Edit existi
 | Projects | Name, Short code, Company |
 | Suppliers | Name, Email (optional) |
 | Currencies | Name, Currency code, Currency units per USD 1 |
-| Budgets | Name, Company, Project, Budget currency, Categories |
+| Budgets | Name, Company, Project, Budget currency, Budget date, Categories |
 
-Imported budgets are Closed; Admin makes one Open by revising it in Master Data. For **Categories**, enter `Category name:amount | Other category:amount` in one cell. All amounts use the budget currency. Category names must be unique and amounts positive. Short codes and currency rates follow the same validation as the website. Import companies, currencies and suppliers before dependent projects/budgets/requests.
+Imported budgets are Closed; Admin makes one Open by revising it in Master Data. **Budget date** is the posting date of the budget's approval, written DD/MM/YYYY and no later than today; the dashboard counts the budget from it. For **Categories**, enter `Category name:amount | Other category:amount` in one cell. All amounts use the budget currency. Category names must be unique and amounts positive. Short codes and currency rates follow the same validation as the website. Import companies, currencies and suppliers before dependent projects/budgets/requests.
 
 ## Request fields
 

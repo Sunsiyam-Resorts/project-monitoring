@@ -430,6 +430,7 @@ test("Budget revisions keep prior approved values and demand reason", () => {
     kind: "budgets",
     record: b,
     reason: "Approved variation",
+    date: "2026-10-14",
   });
   assert.equal(x.s.budgets[0].revisions[0].categories[0].amount, 900000);
 });
@@ -438,7 +439,7 @@ test("Admin deletes budget categories no request uses; deleted requests that use
   const revise = (keep: string[]) => {
     const b = structuredClone(x.s.budgets[0]);
     b.categories = b.categories.filter((c) => keep.includes(c.id));
-    x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Scope change" });
+    x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Scope change", date: "2026-10-14" });
   };
   revise(["civil0", "mep0"]);
   assert.deepEqual(x.s.budgets[0].categories.map((c) => c.id), ["civil0", "mep0"]);
@@ -468,13 +469,13 @@ test("Budgets are Closed unless Admin makes them Open; the type is kept in revis
   const x = setup();
   x.run(x.admin, "master.save", null, {
     kind: "budgets",
-    record: { name: "Open works", companyId: "c1", projectId: "p1", currency: "USD", type: "Unknown", categories: [{ id: "k1", name: "Works", amount: 10 }] },
+    record: { name: "Open works", companyId: "c1", projectId: "p1", currency: "USD", type: "Unknown", date: "2026-10-01", categories: [{ id: "k1", name: "Works", amount: 10 }] },
   });
   assert.equal(x.s.budgets.at(-1)!.type, "Closed");
   const b = structuredClone(x.s.budgets[0]);
   assert.equal(isOpenBudget(b), false);
   b.type = "Open";
-  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Running costs budget" });
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Running costs budget", date: "2026-10-14" });
   assert.equal(x.s.budgets[0].type, "Open");
   assert.equal(x.s.budgets[0].revisions.at(-1)!.type, "Closed");
   assert.throws(() => x.run(x.finance, "master.save", null, { kind: "budgets", record: { ...b, type: "Closed" }, reason: "x" }), /suppliers only/);
@@ -485,13 +486,13 @@ test("Open budgets take funds from Finance or Admin at any time and have no spen
   x.o.total = 2000000;
   approve(x);
   assert.equal(warnings(x.s, x.o).length, 1);
-  const add = (u: User, data: unknown) => x.run(u, "budget.addFunds", "b0", data);
+  const add = (u: User, data: object) => x.run(u, "budget.addFunds", "b0", { date: "2026-10-14", ...data });
   const funds = { reason: "Board top-up", categories: [{ id: "civil0", amount: 100000 }, { name: "Contingency", amount: 50000.004 }] };
   assert.throws(() => add(x.finance, funds), /only to an open budget/);
   assert.equal(canAddFunds(x.finance, x.s.budgets[0]), false);
   const b = structuredClone(x.s.budgets[0]);
   b.type = "Open";
-  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Open budget" });
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Open budget", date: "2026-10-14" });
   // No spending limit: an open budget never warns of an overrun.
   assert.deepEqual(warnings(x.s, x.o), []);
   assert.ok(canAddFunds(x.finance, x.s.budgets[0]) && canAddFunds(x.admin, x.s.budgets[0]));
@@ -526,7 +527,7 @@ test("Open budgets take funds from Finance or Admin at any time and have no spen
   assert.equal(log.companyId, "c1");
   assert.equal(log.detail, "Approved BOQ 2026: USD 150000 added — Board top-up");
   // Admin can close it again; then funds are refused and overruns warn once more.
-  x.run(x.admin, "master.save", null, { kind: "budgets", record: { ...structuredClone(after), type: "Closed" }, reason: "Closed at year end" });
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: { ...structuredClone(after), type: "Closed" }, reason: "Closed at year end", date: "2026-10-14" });
   assert.throws(() => add(x.admin, funds), /only to an open budget/);
   assert.equal(warnings(x.s, x.o).length, 1);
 });
@@ -536,7 +537,7 @@ test("Admin manages all master data; Finance manages suppliers only; only Admin 
   assert.ok(x.s.companies.some((c) => c.code === "ACO"));
   const b = structuredClone(x.s.budgets[0]);
   b.categories[0].amount = 950000;
-  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Admin revision" });
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Admin revision", date: "2026-10-14" });
   assert.equal(x.s.budgets[0].revisions.at(-1)!.by, x.admin.name);
   x.run(x.finance, "master.save", null, { kind: "suppliers", record: { name: "Finance Supplier", email: "" } });
   assert.ok(x.s.suppliers.some((v) => v.name === "Finance Supplier"));
@@ -766,6 +767,7 @@ test("Parent amendment holds effective text and amounts until Finance approves i
     description: "Expanded scope",
     allocations: [{ categoryId: "civil0", amount: 150000 }],
     reason: "Approved variation",
+    date: "2026-10-14",
   });
   assert.equal(x.o.total, 100000);
   assert.equal(x.o.description, "Works");
@@ -861,6 +863,7 @@ test("Budget currency and revisions retain original and USD totals", () => {
     kind: "budgets",
     record: b,
     reason: "Currency-approved budget",
+    date: "2026-10-14",
   });
   assert.equal(x.s.budgets[0].rate, 15.42);
   assert.equal(x.s.budgets[0].revisions[0].currency, "USD");
@@ -1069,6 +1072,97 @@ test("KPI trends over the demo's year of history end at the current figures for 
   assert.ok(all.budget.some((c) => c.close > c.open) && all.budget.some((c) => c.close < c.open));
   assert.ok(all.paid.every((c) => c.close >= c.open));
   assert.ok(all.hold.some((c) => c.close < c.open), "a released hold appears as a fall");
+});
+test("A budget filter narrows the figures, the trend and the currency summary to one budget and its orders", () => {
+  const s = sampleState({ history: true });
+  const at = Date.parse("2026-11-05T12:00:00Z");
+  const project = kpis(s, "c1", "p1");
+  // A second budget in the same project, with no orders charged to it.
+  s.budgets.push({ id: "b9", name: "Landscaping", date: "2026-03-01", companyId: "c1", projectId: "p1", currency: "USD", rate: 1,
+    categories: [{ id: "land9", name: "Landscaping", amount: 25000 }], revisions: [] } as Budget);
+  const main = kpis(s, "c1", "p1", "b0"), extra = kpis(s, "c1", "p1", "b9"), both = kpis(s, "c1", "p1");
+  assert.equal(main.budget, project.budget);
+  assert.equal(main.utilized, project.utilized);
+  assert.equal(main.paid, project.paid);
+  assert.deepEqual([extra.budget, extra.utilized, extra.paid, extra.available], [25000, 0, 0, 25000]);
+  assert.equal(both.budget, money(project.budget + 25000));
+  // A budget id outside the company or project gives nothing.
+  assert.equal(kpis(s, "c2", "", "b9").budget, 0);
+  for (const [id, k] of [["b0", main], ["b9", extra]] as const) {
+    const trend = kpiTrend(s, "", "", { now: at, budgetId: id });
+    for (const key of ["budget", "utilized", "available", "paid", "outstanding", "hold", "balance"] as const) {
+      assert.equal(trend[key].at(-1)!.close, k[key], id + " " + key);
+    }
+  }
+  // The new budget counts from its budget date.
+  const trend = kpiTrend(s, "", "", { now: at, budgetId: "b9" });
+  assert.equal(trend.budget[1].close, 0);
+  assert.equal(trend.budget[1].high, 0);
+  assert.equal(trend.budget[2].close, 25000);
+  assert.deepEqual(currencyStats(s, "", "", "b9").map((c) => [c.currency, c.budget, c.utilized]), [["USD", 25000, 0]]);
+});
+test("Budgets, revisions and added funds each carry a posting date, in order and no later than today", () => {
+  const x = setup();
+  const record = { name: "Dated works", companyId: "c1", projectId: "p1", currency: "USD", categories: [{ id: "k1", name: "Works", amount: 10 }] };
+  const save = (rec: object, data: object = {}) => x.run(x.admin, "master.save", null, { kind: "budgets", record: rec, ...data });
+  assert.throws(() => save(record), /valid budget date no later than today/);
+  assert.throws(() => save({ ...record, date: "2026-10-15" }), /valid budget date no later than today/);
+  assert.throws(() => save({ ...record, date: "14/10/2026" }), /valid budget date/);
+  save({ ...record, date: " 2026-09-01 " });
+  assert.equal(x.s.budgets.at(-1)!.date, "2026-09-01");
+  // A revision needs its own posting date: not before the budget date or an earlier revision.
+  const b = structuredClone(x.s.budgets[0]);
+  b.categories[0].amount = 1000000;
+  assert.throws(() => save(b, { reason: "Variation" }), /valid revision date no later than today/);
+  assert.throws(() => save(b, { reason: "Variation", date: "2026-10-15" }), /valid revision date no later than today/);
+  assert.throws(() => save(b, { reason: "Variation", date: "2025-12-31" }), /cannot be dated before the budget date/);
+  save(b, { reason: "Variation", date: "2026-06-30" });
+  const rev = x.s.budgets[0].revisions.at(-1)!;
+  assert.deepEqual([rev.date, rev.budgetDate, rev.at], ["2026-06-30", "2026-01-01", new Date(now).toISOString()]);
+  assert.throws(() => save(b, { reason: "Earlier variation", date: "2026-05-01" }), /before an earlier revision/);
+  assert.throws(() => save({ ...b, date: "2026-07-01" }, { reason: "Later approval", date: "2026-08-01" }), /before the budget date/);
+  // Funds added to an open budget are dated the same way.
+  save({ ...b, type: "Open" }, { reason: "Open budget", date: "2026-07-01" });
+  const add = (id: string, date?: string) => x.run(x.finance, "budget.addFunds", id, { reason: "Top-up", date, categories: [{ id: "civil0", amount: 100 }] });
+  assert.throws(() => add("b0"), /valid date no later than today/);
+  assert.throws(() => add("b0", "2026-10-15"), /valid date no later than today/);
+  assert.throws(() => add("b0", "2026-06-01"), /before an earlier revision/);
+  add("b0", "2026-08-01");
+  assert.equal(x.s.budgets[0].revisions.at(-1)!.date, "2026-08-01");
+  const dated = x.s.budgets.at(-1)!;
+  save({ ...structuredClone(dated), type: "Open" }, { reason: "Open budget", date: "2026-09-01" });
+  assert.throws(() => x.run(x.admin, "budget.addFunds", dated.id, { reason: "Top-up", date: "2026-08-31", categories: [{ id: "k1", amount: 5 }] }), /before the budget date/);
+});
+test("KPI trend follows posting dates, not the day records were entered", () => {
+  const x = setup();
+  const before = budgetAmount(x.s.budgets[0]);
+  // Entered today (14 October), posted in March, paid in May.
+  x.run(x.requester, "order.create", null, { ...x.payload, po: "PO-2", invoice: "INV-2" });
+  const o2 = x.s.orders.at(-1)!;
+  x.lock(x.requester, o2.id);
+  x.run(x.requester, "request.create", null, { orderId: o2.id, percent: 50, date: "2026-03-10" });
+  const r2 = x.s.requests.at(-1)!;
+  x.lock(x.finance, r2.id);
+  x.run(x.finance, "request.pay", r2.id, { paymentDate: "2026-05-20", paymentType: "Transfer" });
+  // A revision entered today, posted in April; a new budget entered today, posted in June.
+  const b = structuredClone(x.s.budgets[0]);
+  b.categories[0].amount += 100000;
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Variation", date: "2026-04-15" });
+  x.run(x.admin, "master.save", null, { kind: "budgets", record: { name: "Annex", companyId: "c1", projectId: "p1", currency: "USD", date: "2026-06-01", categories: [{ id: "k1", name: "Works", amount: 5000 }] } });
+  const trend = kpiTrend(x.s, "c1", "p1", { now });
+  const close = (key: "budget" | "utilized" | "paid" | "outstanding", month: number) => trend[key][month].close;
+  assert.deepEqual([close("utilized", 1), close("utilized", 2), close("utilized", 9)], [0, 100000, 200000]);
+  assert.deepEqual([close("outstanding", 2), close("paid", 2), close("outstanding", 4), close("paid", 4)], [50000, 0, 0, 50000]);
+  assert.deepEqual([close("outstanding", 9), close("paid", 9)], [30000, 50000]);
+  assert.deepEqual([trend.budget[0].open, close("budget", 2), close("budget", 3), close("budget", 4), close("budget", 5)],
+    [before, before, before + 100000, before + 100000, before + 105000]);
+  const k = kpis(x.s, "c1", "p1");
+  for (const key of ["budget", "utilized", "available", "paid", "outstanding", "hold", "balance"] as const) assert.equal(trend[key].at(-1)!.close, k[key], key);
+  // A request dated after today counts today, so the last value is still the current figure.
+  x.run(x.requester, "request.create", null, { orderId: o2.id, percent: 10, date: "2026-12-01" });
+  const later = kpiTrend(x.s, "c1", "p1", { now });
+  assert.equal(later.outstanding.at(-1)!.close, kpis(x.s, "c1", "p1").outstanding);
+  assert.equal(later.outstanding[8].close, 0);
 });
 test("Supporting PDFs are optional for requests, amendments and payment; requested documents still need one", () => {
   const x = setup();

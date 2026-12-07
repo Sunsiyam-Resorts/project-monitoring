@@ -173,6 +173,10 @@ func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRe
 	} else {
 		rec["type"] = "Closed"
 	}
+	// The budget date is the posting date of its approval, not the day it was entered.
+	budgetDate := text(member(rec, "date"))
+	rec["date"] = budgetDate
+	need(validDate(budgetDate) && budgetDate <= today(now), "Enter a valid budget date no later than today")
 	if prev == nil {
 		rec["revisions"] = []any{}
 		return
@@ -180,6 +184,13 @@ func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRe
 	need(text(get(d, "reason")) != "", "Budget revision reason required")
 	need(strictEqual(dynString(prev.CompanyID), member(rec, "companyId")) && strictEqual(dynString(prev.ProjectID), member(rec, "projectId")),
 		"Budget company/project cannot change")
+	// Each revision has its own posting date, from the budget date on and in order.
+	date := text(get(d, "date"))
+	need(validDate(date) && date <= today(now), "Enter a valid revision date no later than today")
+	dated := revisionDates(prev)
+	need(date >= budgetDate && !slices.ContainsFunc(dated, func(x string) bool { return x < budgetDate }),
+		"A revision cannot be dated before the budget date")
+	need(!slices.ContainsFunc(dated, func(x string) bool { return x > date }), "A revision cannot be dated before an earlier revision")
 	if prev.Categories == nil {
 		throw("Cannot read properties of undefined (reading 'filter')")
 	}
@@ -203,16 +214,33 @@ func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRe
 	if prev.Revisions != nil {
 		revisions = toDyn(reflectValue(prev.Revisions)).([]any)
 	}
-	rec["revisions"] = append(revisions, map[string]any{
+	revision := map[string]any{
 		"at":         isoString(now),
+		"date":       date,
 		"by":         dynString(u.Name),
 		"reason":     text(get(d, "reason")),
 		"currency":   dynString(prev.Currency),
 		"rate":       dynNumber(prev.Rate),
 		"type":       *strOr(prev.Type, ptr("Closed")),
 		"categories": toDyn(reflectValue(prev.Categories)),
-	})
+	}
+	if prev.Date != nil && *prev.Date != "" {
+		revision["budgetDate"] = *prev.Date
+	}
+	rec["revisions"] = append(revisions, revision)
 	return removed
+}
+
+// revisionDates is the posting dates of a budget's revisions; revisions saved before they
+// had one have none.
+func revisionDates(b *Budget) []string {
+	var dates []string
+	for _, v := range b.Revisions {
+		if v != nil && v.Date != nil && *v.Date != "" {
+			dates = append(dates, *v.Date)
+		}
+	}
+	return dates
 }
 
 // categoryRef names a budget category an order refers to.
@@ -291,7 +319,7 @@ func deletedCategory(s *State, o *Order) *string {
 // addFunds is budget.addFunds: Finance and Admin add funds to an open budget, more to
 // existing categories or new categories. The budget as it was before is kept as a
 // revision, with what was added.
-func (r *Rules) addFunds(s *State, u *User, a, d any, at string) (entity, company, detail any) {
+func (r *Rules) addFunds(s *State, u *User, a, d any, at string, now int64) (entity, company, detail any) {
 	need(isFinanceAdmin(u), "Finance or Admin required")
 	var b *Budget
 	for _, x := range s.Budgets {
@@ -304,6 +332,11 @@ func (r *Rules) addFunds(s *State, u *User, a, d any, at string) (entity, compan
 	need(is(b.Type, "Open"), "Funds can be added only to an open budget")
 	reason := text(get(d, "reason"))
 	need(reason != "", "Note required")
+	// The posting date of the addition, from the budget date on and in order.
+	date := text(get(d, "date"))
+	need(validDate(date) && date <= today(now), "Enter a valid date no later than today")
+	need(b.Date == nil || *b.Date == "" || date >= *b.Date, "Funds cannot be dated before the budget date")
+	need(!slices.ContainsFunc(revisionDates(b), func(x string) bool { return x > date }), "Funds cannot be dated before an earlier revision")
 	list, ok := get(d, "categories").([]any)
 	need(ok && len(list) > 0, "Add funds to at least one category")
 	var categories []*Category
@@ -353,7 +386,7 @@ func (r *Rules) addFunds(s *State, u *User, a, d any, at string) (entity, compan
 	}
 	total = money(total)
 	b.Revisions = append(slices.Clone(b.Revisions), &Revision{
-		At: ptr(at), By: u.Name, Reason: ptr(reason), Currency: b.Currency, Rate: b.Rate, Type: b.Type,
+		At: ptr(at), Date: ptr(date), By: u.Name, Reason: ptr(reason), Currency: b.Currency, Rate: b.Rate, Type: b.Type,
 		Categories: b.Categories, Added: added,
 	})
 	b.Categories = categories

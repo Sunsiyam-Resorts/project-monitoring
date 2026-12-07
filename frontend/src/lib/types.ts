@@ -17,7 +17,7 @@ export type RecordKind = "order" | "request";
 export type ImportKind = MasterKind | "orders" | "payments" | "paymentUpdates";
 
 /** Scope and filter controls by element id (actions.setFilter). */
-export type FilterId = "company" | "drawerCompany" | "project" | "from" | "to" | "statusFilter";
+export type FilterId = "company" | "drawerCompany" | "project" | "budget" | "from" | "to" | "statusFilter";
 /** Audit filter controls by element id (actions.setAuditFilter). */
 export type AuditFilterId = "auditAction" | "auditUser" | "auditCompany" | "auditFrom" | "auditTo";
 /** Search boxes by element id (actions.setSearch). */
@@ -82,6 +82,8 @@ export interface AppState {
   masterTab: MasterKind;
   company: string;
   project: string;
+  /** Dashboard budget filter: one budget id, or "" for every budget in scope. */
+  budget: string;
   from: string;
   to: string;
   search: string;

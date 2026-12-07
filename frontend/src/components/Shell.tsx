@@ -14,6 +14,7 @@ import { useApp, useAppState } from "../lib/store.ts";
 import { isPlanning, pendingCount } from "../lib/selectors.ts";
 import { animateTables, snapshotTables } from "../lib/motion.ts";
 import { setAppearance, toggleAppearance, useAppearance } from "../lib/appearance.ts";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarInset,
@@ -27,13 +28,30 @@ import {
 const OPERATIONAL: Page[] = ["dashboard", "projects", "project", "budgets", "requests"];
 const APPEARANCES: [value: string, label: string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 
+// The glass pill shared by the sidebar's footer controls.
+const FOOT_CONTROL = "h-9 shrink-0 rounded-full border border-white/10 bg-white/[0.06] text-sidebar-foreground/80 hover:bg-white/10 hover:text-sidebar-foreground focus-visible:ring-sidebar-ring";
+// The control that hides the sidebar shows it again (the top bar's button) and the other way round.
+const focusLater = (selector: string) => setTimeout(() => document.querySelector<HTMLElement>(selector)?.focus());
+
 function ThemeToggle() {
   const { theme } = useAppearance();
   const label = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
   return (
-    <Button type="button" size="icon" variant="ghost" className="theme-toggle size-9 shrink-0 rounded-full border border-white/10 bg-white/[0.06] text-sidebar-foreground/80 hover:bg-white/10 hover:text-sidebar-foreground"
+    <Button type="button" size="icon" variant="ghost" className={`theme-toggle size-9 ${FOOT_CONTROL}`}
       data-theme-toggle="" aria-label={label} title={label} onClick={toggleAppearance}>
       {theme === "dark" ? <Sun /> : <Moon />}
+    </Button>
+  );
+}
+
+// Hides the sidebar; on phones it closes the drawer. Ctrl/⌘ B does the same.
+function HideSidebar() {
+  const { toggleSidebar, isMobile } = useSidebar();
+  return (
+    <Button type="button" variant="ghost" className={`sidebar-hide min-w-0 flex-1 justify-start gap-2 px-3 text-xs font-medium ${FOOT_CONTROL}`}
+      data-action="hideSidebar" title="Hide sidebar (Ctrl+B)"
+      onClick={() => { toggleSidebar(); if (!isMobile) focusLater(".topbar [data-sidebar=trigger]"); }}>
+      <Icon name="hideSidebar" className="size-4" /><span className="truncate">Hide sidebar</span>
     </Button>
   );
 }
@@ -64,7 +82,6 @@ function AccountMenu({ user }: { user: User }) {
           <DropdownMenuItem data-action="logout" onSelect={() => actions.logout()}><LogOut />Sign out</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <ThemeToggle />
     </div>
   );
 }
@@ -91,8 +108,8 @@ function AppSidebar() {
   const admin = user!.role === "Admin", manage = isFinanceAdmin(user);
   const pending = pendingCount(state!, user);
   // From the phone drawer, focus moves to the new page's title; on the sidebar it stays put.
-  const { isMobile } = useSidebar();
-  const item = (key: Page & IconName, label: string) => (
+  const { isMobile, open } = useSidebar();
+  const item =(key: Page & IconName, label: string) => (
     <SidebarMenuItem key={key}>
       <SidebarMenuButton data-page={key} isActive={page === key} aria-current={page === key ? "page" : undefined} onClick={() => actions.navigate(key, isMobile)}>
         <Icon name={key} /><span>{label}</span>
@@ -101,7 +118,8 @@ function AppSidebar() {
     </SidebarMenuItem>
   );
   return (
-    <Sidebar className="sidebar" variant="floating">
+    // A hidden sidebar stays in the page off screen; inert keeps it out of the tab order.
+    <Sidebar className="sidebar" variant="floating" {...(!isMobile && !open ? { inert: true } : {})}>
       <SidebarHeader className="gap-0 px-5 pt-6 pb-5">
         <Brand className="items-center text-center text-sidebar-foreground [&_.brand-label]:text-sidebar-muted [&_.brand-logo]:object-center [&_.brand-logo]:brightness-0 [&_.brand-logo]:invert" />
       </SidebarHeader>
@@ -127,6 +145,10 @@ function AppSidebar() {
       <SidebarFooter className="px-4 pt-2 pb-4">
         <div className="sidebar-foot grid gap-3 border-t border-sidebar-border pt-4 text-sidebar-foreground">
           <AccountMenu user={user!} />
+          <div className="sidebar-controls flex items-center gap-2">
+            <HideSidebar />
+            <ThemeToggle />
+          </div>
         </div>
       </SidebarFooter>
     </Sidebar>
@@ -142,17 +164,32 @@ class TableMotion extends Component<ChildrenProps> {
   override render() { return this.props.children; }
 }
 
+// The top bar: on phones it opens the navigation drawer; on wider screens it appears only
+// while the sidebar is hidden, to show it again.
+function TopBar() {
+  const { drawerOpen } = useAppState();
+  const { isMobile, open } = useSidebar();
+  const label = isMobile ? "Open navigation" : "Show sidebar";
+  return (
+    <header className={cn("topbar sticky top-0 z-20 flex h-14 items-center border-b border-border bg-background px-4", open && "md:hidden")}>
+      <SidebarTrigger className="menu-toggle size-11 rounded-full border border-border bg-card" data-action="openNavigation" aria-label={label} title={isMobile ? undefined : "Show sidebar (Ctrl+B)"}
+        aria-expanded={isMobile ? drawerOpen : open} onClick={() => { if (!isMobile) focusLater("[data-action=hideSidebar]"); }} />
+    </header>
+  );
+}
+
+// The sidebar stays hidden across visits once hidden (the shadcn provider keeps its cookie).
+const sidebarOpen = () => !/(?:^|;\s*)sidebar_state=false(?:;|$)/.test(document.cookie);
+
 export function Shell({ children }: ChildrenProps) {
   const { actions } = useApp();
   const { page, drawerOpen } = useAppState();
   return (
-    <SidebarProvider openMobile={drawerOpen} onOpenMobileChange={(open) => (open ? actions.openNavigation() : actions.closeNavigation())}>
+    <SidebarProvider defaultOpen={sidebarOpen()} openMobile={drawerOpen} onOpenMobileChange={(open) => (open ? actions.openNavigation() : actions.closeNavigation())}>
       <a className="skip-link sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-full focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground" href="#workspace">Skip to workspace</a>
       <AppSidebar />
       <SidebarInset className="main min-w-0" id="workspace" tabIndex={-1} data-view={page}>
-        <header className="topbar sticky top-0 z-20 flex h-14 items-center border-b border-border bg-background px-4 md:hidden">
-          <SidebarTrigger className="menu-toggle size-11 rounded-full border border-border bg-card" data-action="openNavigation" aria-label="Open navigation" aria-expanded={drawerOpen} />
-        </header>
+        <TopBar />
         <div className="content mx-auto w-full max-w-[1576px] px-9 pt-6 pb-14 max-xl:px-6 max-md:px-4 max-md:pt-5" aria-labelledby="pageTitle">
           <TableMotion>{children}</TableMotion>
         </div>

@@ -23,7 +23,7 @@ export async function importTemplate(kind: ImportKind, asExcel: boolean, rows: u
     sheet.getRow(1).font = { bold: true };
     sheet.columns.forEach((col, i) => { col.width = Math.max(20, headers[i].length + 3); });
     // Dates are day first: entered dates show as DD/MM/YYYY, matching what the import reads.
-    for (const name of ["Payment request date", "Payment date"]) {
+    for (const name of ["Payment request date", "Payment date", "Budget date"]) {
       const column = headers.indexOf(name);
       if (column >= 0) sheet.getColumn(column + 1).numFmt = "dd/mm/yyyy";
     }

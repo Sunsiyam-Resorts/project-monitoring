@@ -40,24 +40,26 @@ interface SummaryItem { name: string; sub?: string; companyId: string; projectId
 export function Dashboard() {
   const { actions } = useApp();
   const { state } = useData();
-  const { company, project } = useAppState();
-  const k = kpis(state, company, project);
-  const ps = state.projects.filter((p) => (!company || p.companyId === company) && (!project || p.id === project));
+  const { company, project, budget } = useAppState();
+  // The budget filter narrows every figure to one budget and the orders charged to it.
+  const chosen = budget ? state.budgets.find((b) => b.id === budget) : undefined;
+  const k = kpis(state, company, project, budget);
+  const ps = state.projects.filter((p) => (!company || p.companyId === company) && (!project || p.id === project) && (!chosen || p.id === chosen.projectId));
   const completion = k.utilized ? Math.round((k.paid / k.utilized) * 100) : 0;
-  const companies = state.companies.filter((c) => !company || c.id === company);
-  const currencies = currencyStats(state, company, project);
+  const companies = state.companies.filter((c) => (!company || c.id === company) && (!chosen || c.id === chosen.companyId));
+  const currencies = currencyStats(state, company, project, budget);
   const categoryRows = state.budgets
-    .filter((b) => (!company || b.companyId === company) && (!project || b.projectId === project))
+    .filter((b) => (!company || b.companyId === company) && (!project || b.projectId === project) && (!budget || b.id === budget))
     .flatMap((b) => b.categories.map((c) => ({ b, c })));
   const activity = state.audit
     .filter((a) => (!company || a.companyId === company) &&
-      (!project || state.orders.some((o) => o.projectId === project && (o.id === a.entity || state.requests.some((r) => r.orderId === o.id && r.id === a.entity)))))
+      (!(project || budget) || state.orders.some((o) => (!project || o.projectId === project) && (!budget || o.budgetId === budget) && (o.id === a.entity || state.requests.some((r) => r.orderId === o.id && r.id === a.entity)))))
     .sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, 6);
   const metrics = (x: Kpis) => [x.budget, x.utilized, x.available, x.paid, x.outstanding, x.balance, x.hold];
   const summary = (items: SummaryItem[], heading: string) => (
     <FiguresTable headings={[heading, "Approved Budget", "Utilized", "Available"]}>
       {items.map((item, i) => {
-        const x = kpis(state, item.companyId, item.projectId);
+        const x = kpis(state, item.companyId, item.projectId, budget);
         return <TableRow key={i}><TableCell>{item.name}{item.sub ? <Sub>{item.sub}</Sub> : null}</TableCell>{amountCells([x.budget, x.utilized, x.available])}</TableRow>;
       })}
     </FiguresTable>
@@ -66,8 +68,8 @@ export function Dashboard() {
   return (
     <>
       <PageHeader title="Project dashboard" description="Your budgets, commitments and payments at a glance." />
-      <Filters compact actions={<Button variant="outline" className="filter-action" data-action="export" onClick={() => actions.exportSummary()}><Icon name="download" />Export summary</Button>} />
-      <Overview company={company} project={project} after={
+      <Filters compact budgets actions={<Button variant="outline" className="filter-action" data-action="export" onClick={() => actions.exportSummary()}><Icon name="download" />Export summary</Button>} />
+      <Overview company={company} project={project} budgetId={budget} after={
         <Card className="workspace-actions grid grid-cols-3 gap-3 p-3 [container-type:inline-size]" aria-label="Shortcuts">
           <Shortcut data-action="queue" data-target="Finance" onClick={() => actions.queue("Finance")}>Finance payments</Shortcut>
           <Shortcut data-page="projects" onClick={() => actions.navigate("projects")}>Projects</Shortcut>
@@ -77,7 +79,7 @@ export function Dashboard() {
       <RegionLabel.Provider value="Project Financial Overview">
         <Card className="mt-6 gap-0 py-0">
           <CardHeader className="section-title flex items-start justify-between gap-4 px-6 pt-6 pb-4">
-            <div><CardTitle>Project Financial Overview</CardTitle><CardDescription className="help mt-1">{`${ps.length} project${ps.length === 1 ? "" : "s"} · consolidated in USD`}</CardDescription></div>
+            <div><CardTitle>Project Financial Overview</CardTitle><CardDescription className="help mt-1">{`${ps.length} project${ps.length === 1 ? "" : "s"}${chosen ? ` · ${chosen.name} budget` : ""} · consolidated in USD`}</CardDescription></div>
             <ShadcnBadge className="unit-label rounded-full px-2.5">USD</ShadcnBadge>
           </CardHeader>
           {ps.length ? (
@@ -89,11 +91,11 @@ export function Dashboard() {
                     <Button variant="link" className="linkbtn" data-action="openProject" data-id={p.id} onClick={() => actions.openProject(p.id)}>{p.name}</Button>
                     <Sub>{nameOf(state, "companies", p.companyId)}</Sub>
                   </TableCell>
-                  {amountCells(metrics(kpis(state, p.companyId, p.id)))}
+                  {amountCells(metrics(kpis(state, p.companyId, p.id, budget)))}
                 </TableRow>
               ))}
             </FiguresTable>
-          ) : <Empty title="No projects in this view" note="Choose another company or project to see its financial position." />}
+          ) : <Empty title="No projects in this view" note="Choose another company, project or budget to see its financial position." />}
         </Card>
       </RegionLabel.Provider>
       <div className="dashboard-bottom mt-6 grid grid-cols-[minmax(0,1fr)_minmax(320px,0.46fr)] items-start gap-4 max-xl:grid-cols-1">

@@ -10,7 +10,7 @@ export const importFields: Record<ImportKind, string[]> = {
   projects: ['Name', 'Short code', 'Company'],
   suppliers: ['Name', 'Email'],
   currencies: ['Name', 'Currency code', 'Currency units per USD 1'],
-  budgets: ['Name', 'Company', 'Project', 'Budget currency', 'Categories'],
+  budgets: ['Name', 'Company', 'Project', 'Budget currency', 'Budget date', 'Categories'],
   orders: ['Company', 'Project', 'Approved budget', 'Supplier', 'PO number', 'Invoice number', 'Currency', 'Full order amount', 'Description', 'Budget category allocations', 'Supporting PDFs', 'Payment request date', 'Payment currency', 'Payment request %', 'Payment Amount', 'Payment terms'],
   payments: ['Main request number', 'Payment request date', 'Payment currency', 'Payment request %', 'Payment Amount', 'Payment terms'],
   // Updates existing payment requests found by their system-generated reference. Main request
@@ -224,6 +224,8 @@ export function importCommand(s: State, u: User, kind: ImportKind, v: Record<str
   if (kind === 'budgets') {
     requireValue(!s.budgets.some(b => b.projectId === project!.id && norm(b.name) === norm(record.name)), 'Budget already exists; revise it using Master Data');
     record.currency = v['Budget currency'].toUpperCase();
+    record.date = importDate(v['Budget date'], 'Budget date');
+    requireValue(record.date, 'Enter the Budget date');
     record.categories = categories(v.Categories).map(c => ({ ...c, id: randomId() }));
   }
   if (kind === 'projects') requireValue(!s.projects.some(p => p.companyId === company!.id && norm(p.name) === norm(record.name)), 'Project name already exists in this company');

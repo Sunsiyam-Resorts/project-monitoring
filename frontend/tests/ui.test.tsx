@@ -91,6 +91,7 @@ async function app(seed?: State | null, handleFetch?: FetchStub | null, { withou
   if (!reload) {
     localStorage.clear();
     sessionStorage.clear();
+    document.cookie = "sidebar_state=; path=/; max-age=0";
   }
   // Every test starts on a fresh URL: no page from an earlier test in the history entry.
   if (!keepUrl && !reload) history.replaceState(null, "", location.href.split("#")[0]);
@@ -459,7 +460,7 @@ test("Every master form, user form and login state has persistent accessible lab
         "modalTitle",
       );
       for (const control of w.document.querySelectorAll<HTMLInputElement>(
-        "#modal input:not([aria-hidden=true]),#modal textarea,#modal [data-slot=select-trigger],#modal [role=checkbox]",
+        "#modal input:not([aria-hidden=true]):not([type=hidden]),#modal textarea,#modal [data-slot=select-trigger],#modal [role=checkbox]",
       ))
         assert.ok(
           control.labels!.length || control.getAttribute("aria-label"),
@@ -983,6 +984,44 @@ test('Dashboard breakdowns use progressive disclosure, preserve the chosen state
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 
+test('The dashboard Budget filter sits beside Project, narrows every figure to one budget and follows the project scope', async () => {
+  const seed = sampleState({ history: true });
+  seed.budgets.push({ id: 'b9', name: 'Landscaping', date: '2026-03-01', companyId: 'c1', projectId: 'p1', currency: 'USD', rate: 1,
+    categories: [{ id: 'land9', name: 'Landscaping', amount: 25000 }], revisions: [] });
+  const w = await app(seed);
+  try {
+    await signIn(w);
+    const filters = w.document.querySelector('.filters')!;
+    const ids = [...filters.querySelectorAll('[data-slot=select-trigger]')].map((x) => x.id);
+    assert.deepEqual(ids.slice(0, 2), ['project', 'budget']);
+    assert.equal(w.document.querySelector('label[for=budget]')!.textContent, 'Budget');
+    const value = (kpi: string) => w.document.querySelector(`[data-kpi=${kpi}] .dashboard-kpi-value`)!.textContent;
+    // With every project in view, each budget is named with its project.
+    assert.ok(optionsOf(w, '#budget').some(([v, label]) => v === 'b9' && label === 'Landscaping · Tropical Maldives Project'));
+    choose(w, '#budget', 'b9');
+    assert.equal(w.document.querySelector('#budget')!.dataset.value, 'b9');
+    assert.equal(w.document.querySelector('#project')!.dataset.value, 'p1');
+    assert.equal(value('budget'), '25,000.00');
+    assert.equal(value('utilized'), '0.00');
+    assert.match(w.document.querySelector('.section-title')!.textContent, /1 project · Landscaping budget/);
+    // With a project chosen, its budgets are listed by name alone.
+    assert.deepEqual(optionsOf(w, '#budget').map(([v]) => v), ['', 'b0', 'b9']);
+    choose(w, '#budget', 'b0');
+    assert.equal(value('budget'), '1,600,000.00');
+    choose(w, '#budget', '');
+    assert.equal(value('budget'), '1,625,000.00');
+    // Another project, or another company, drops the budget.
+    choose(w, '#budget', 'b9');
+    change(w, 'project', 'p2');
+    assert.equal(w.document.querySelector('#budget')!.dataset.value, '');
+    change(w, 'project', 'p1');
+    choose(w, '#budget', 'b9');
+    change(w, 'company', 'c2');
+    assert.equal(w.document.querySelector('#budget')!.dataset.value, '');
+    assert.equal(w.document.querySelector('#project')!.dataset.value, '');
+  } finally { w.close(); await w.happyDOM.abort(); }
+});
+
 test('User menus close on Escape and outside interaction without losing page state', async () => {
   const w = await app();
   try {
@@ -1065,6 +1104,34 @@ test('Appearance changes persist across navigation; the sign-in page stays light
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 
+test('Below the user details, the sidebar hides itself beside the theme button; the top bar shows it again', async () => {
+  const w = await app();
+  try {
+    await signIn(w);
+    const foot = w.document.querySelector('[data-slot=sidebar] .sidebar-foot')!;
+    // The account row first, then Hide sidebar and the theme button side by side.
+    assert.ok(foot.firstElementChild!.matches('.sidebar-account'));
+    const controls = foot.querySelector('.sidebar-controls')!;
+    assert.deepEqual([...controls.children].map((x) => (x as HTMLElement).dataset.action ?? ('themeToggle' in (x as HTMLElement).dataset ? 'theme' : '')), ['hideSidebar', 'theme']);
+    const sidebar = () => w.document.querySelector<HTMLElement>('[data-slot=sidebar]')!;
+    const container = () => w.document.querySelector<HTMLElement>('[data-slot=sidebar-container]')!;
+    assert.equal(sidebar().dataset.state, 'expanded');
+    assert.ok(w.document.querySelector('.topbar')!.classList.contains('md:hidden'));
+    click(w, '[data-action=hideSidebar]'); await flush();
+    assert.equal(sidebar().dataset.state, 'collapsed');
+    assert.ok(container().hasAttribute('inert'), 'a hidden sidebar is out of the tab order');
+    const show = w.document.querySelector<HTMLElement>('.topbar [data-action=openNavigation]')!;
+    assert.equal(w.document.querySelector('.topbar')!.classList.contains('md:hidden'), false);
+    assert.equal(show.getAttribute('aria-label'), 'Show sidebar');
+    assert.equal(show.getAttribute('aria-expanded'), 'false');
+    assert.equal(w.document.activeElement, show);
+    click(w, show); await flush();
+    assert.equal(sidebar().dataset.state, 'expanded');
+    assert.equal(container().hasAttribute('inert'), false);
+    assert.equal(w.document.activeElement, w.document.querySelector('[data-action=hideSidebar]'));
+  } finally { w.close(); await w.happyDOM.abort(); }
+});
+
 test('Sidebar theme icon switches themes in place, keeps focus and remembers the choice', async () => {
   const w = await app();
   try {
@@ -1093,6 +1160,10 @@ test('Sidebar theme icon switches themes in place, keeps focus and remembers the
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 
+// Types a DD/MM/YYYY day into the date field whose hidden input has the given name.
+const enterDay = (w: TestWindow, f: HTMLFormElement, name: string, day: string) =>
+  type(w, f.querySelector(`input[type=hidden][name="${name}"]`)!.previousElementSibling!.querySelector<HTMLInputElement>('input')!, day);
+
 test('Approved budgets can be created and revised when crypto.randomUUID is unavailable', async () => {
   const w = await app(null, null, { withoutRandomUUID: true });
   try {
@@ -1109,6 +1180,7 @@ test('Approved budgets can be created and revised when crypto.randomUUID is unav
     const names = f.querySelectorAll<HTMLInputElement>('[name=categoryName]'), amounts = f.querySelectorAll<HTMLInputElement>('[name=categoryAmount]');
     assert.equal(names.length, 2);
     names[1].value = 'Electrical'; amounts[1].value = '500';
+    enterDay(w, f, 'date', '01/03/2026');
     const categoryIds = [...f.querySelectorAll<HTMLElement>('[data-category]')].map(el => el.dataset.category);
     assert.equal(new Set(categoryIds).size, 2);
     for (const id of categoryIds) assert.match(id!, /^[0-9a-f-]{36}$/);
@@ -1121,11 +1193,13 @@ test('Approved budgets can be created and revised when crypto.randomUUID is unav
     f = w.document.querySelector<TestForm>('[data-form=master]')!;
     f.querySelector<HTMLInputElement>('[name=categoryAmount]')!.value = '1200';
     f.elements.reason.value = 'Fictional budget adjustment';
+    enterDay(w, f, 'revisionDate', '02/03/2026');
     submit(w, '[data-form=master]'); await flush();
     saved = serverState();
     const revised = saved.budgets.find((x: any) => x.id === b.id);
     assert.equal(revised.categories[0].amount, 1200);
     assert.equal(revised.revisions[0].categories[0].amount, 1000);
+    assert.deepEqual([b.date, revised.revisions[0].date, revised.revisions[0].budgetDate], ['2026-03-01', '2026-03-02', '2026-03-01']);
     assert.deepEqual(revised.categories.map((c: any) => c.id), categoryIds);
   } finally { w.close(); await w.happyDOM.abort(); }
 });
@@ -1141,6 +1215,7 @@ test('Admin opens a budget; Finance adds funds to it from the Budgets page', asy
     let f = w.document.querySelector<TestForm>('[data-form=master]')!;
     change(w, 'masterBudgetType', 'Open');
     f.elements.reason.value = 'Fictional running costs';
+    enterDay(w, f, 'revisionDate', '01/02/2026');
     submit(w, '[data-form=master]'); await flush();
     assert.equal(saved().budgets.find((b: any) => b.id === 'b0').type, 'Open', toastText(w));
     await actor(w, 'fin');
@@ -1158,12 +1233,14 @@ test('Admin opens a budget; Finance adds funds to it from the Budgets page', asy
     f.querySelector<HTMLInputElement>('[name=categoryName]')!.value = 'Fictional contingency';
     f.querySelector<HTMLInputElement>('[name=categoryAmount]')!.value = '250';
     f.elements.reason.value = 'Fictional approval FA-1';
+    enterDay(w, f, 'date', '01/03/2026');
     submit(w, '[data-form=budgetFunds]'); await flush();
     const b = saved().budgets.find((x: any) => x.id === 'b0');
     assert.equal(b.categories.find((c: any) => c.id === 'civil0').amount, before.categories.find((c: any) => c.id === 'civil0').amount + 1000, toastText(w));
     assert.deepEqual([b.categories.at(-1).name, b.categories.at(-1).amount], ['Fictional contingency', 250]);
     assert.deepEqual(b.revisions.at(-1).added.map((c: any) => c.amount), [1000, 250]);
     assert.equal(b.revisions.at(-1).reason, 'Fictional approval FA-1');
+    assert.equal(b.revisions.at(-1).date, '2026-03-01');
     await actor(w, 'viewer');
     click(w, '[data-page=budgets]');
     assert.equal(w.document.querySelector('[data-action=addFunds]'), null);
@@ -1350,6 +1427,7 @@ test("Admin deletes a budget category only when no live request uses it; a delet
     assert.equal(row(), null);
     assert.match(w.document.querySelector("#modal")!.textContent!, new RegExp(`Deleted request ${order.number} uses this category and can no longer be restored`));
     w.document.querySelector<TestForm>("[data-form=master]")!.elements.reason.value = "Fictional scope reduction";
+    enterDay(w, w.document.querySelector<TestForm>("[data-form=master]")!, "revisionDate", "01/03/2026");
     submit(w, "[data-form=master]");
     await flush();
     const saved = serverState().budgets.find((b: any) => b.id === budget.id);

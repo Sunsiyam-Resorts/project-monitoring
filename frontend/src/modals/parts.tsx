@@ -4,7 +4,7 @@ import { DataTable, Detail, DetailGrid, FileList, Help, RegionLabel, text } from
 import { ActionRow, DecisionPanel, DetailSection, MoreDetails, Notice, SectionTitle } from "../components/detail.tsx";
 import { TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "../components/tables.tsx";
 import { CategoryTable, ReviewHistory } from "../components/Records.tsx";
-import { date, fmt } from "../lib/format.ts";
+import { date, fmt, shortDate } from "../lib/format.ts";
 import { nameOf } from "../lib/selectors.ts";
 import { useApp, useData } from "../lib/store.ts";
 import { Button } from "@/components/ui/button";
@@ -94,7 +94,7 @@ export function BudgetHistory({ budget }: { budget?: Partial<Pick<Budget, "revis
     <MoreDetails title="Previous budget versions" count={budget.revisions.length}>
       {budget.revisions.map((v, i) => {
         const currency = v.currency || "USD", rate = v.rate || 1;
-        const heading = `${date(v.at)} · ${text(v.by)}${v.added ? " · Funds added" : ""}`;
+        const heading = `${v.date ? `Posted ${shortDate(v.date)} · entered ` : ""}${date(v.at)} · ${text(v.by)}${v.added ? " · Funds added" : ""}`;
         return (
           <RegionLabel.Provider key={i} value={heading}>
             <DetailSection title={heading} className="mt-2 pt-4">

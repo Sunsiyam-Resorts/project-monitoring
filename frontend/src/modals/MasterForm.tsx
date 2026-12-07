@@ -1,9 +1,9 @@
 // Companies, projects, approved budgets (with revisions), suppliers and currencies.
 import { useState } from "react";
-import { BUDGET_TYPES, orderCategoryRefs, randomId } from "../domain/domain.ts";
+import { BUDGET_TYPES, orderCategoryRefs, randomId, today } from "../domain/domain.ts";
 import { allOrders } from "../lib/selectors.ts";
 import { Icon } from "../components/Icon.tsx";
-import { Field, FieldGrid, FormSelect, Help, Input, Section, TextArea, text } from "../components/ui.tsx";
+import { DateInput, Field, FieldGrid, FormSelect, Help, Input, Section, TextArea, text } from "../components/ui.tsx";
 import { fmt } from "../lib/format.ts";
 import { Notice } from "../components/detail.tsx";
 import { Footer, Form } from "../components/Form.tsx";
@@ -50,6 +50,11 @@ const requestsUsing = (orders: Order[], budgetId: string, categoryId: string, de
 
 const BUDGET_TYPE_OPTIONS = BUDGET_TYPES.map((t) => ({ value: t, label: t === "Open" ? "Open · no spending limit" : "Closed · fixed approved budget" }));
 
+/** The earliest posting date a new revision or addition of funds can have: the budget date
+ * or the latest dated revision, whichever is later. */
+const earliestChange = (b: Partial<Pick<Budget, "date" | "revisions">> | null | undefined) =>
+  [b?.date, ...(b?.revisions || []).map((v) => v.date)].filter((x): x is string => !!x).sort().at(-1);
+
 // Add funds to an open budget: more to existing categories, or new categories.
 export function BudgetFundsForm({ id }: ModalPropsMap["budgetFunds"]) {
   const { actions } = useApp();
@@ -78,7 +83,13 @@ export function BudgetFundsForm({ id }: ModalPropsMap["budgetFunds"]) {
               <Button type="button" variant="outline" size="sm" data-action="addFundCategory" onClick={() => setRows((cs) => [...cs, { id: randomId(), name: "", amount: "" }])}><Icon name="plus" />Add category</Button>
             </div>
           </Section>
-          <Section number="03" title="Note">
+          <Section number="03" title="Posting date and note">
+            <FieldGrid>
+              <Field label="Posting date">
+                <DateInput name="date" required min={earliestChange(b)} max={today()} />
+                <Help>The date the funds were approved, which the dashboard counts them from. It can differ from today, the day they are entered.</Help>
+              </Field>
+            </FieldGrid>
             <Field label="Note"><TextArea name="reason" required placeholder="Record why funds are added, for example the approval reference." /></Field>
           </Section>
         </div>
@@ -120,6 +131,12 @@ export function MasterForm({ kind, id }: ModalPropsMap["masterForm"]) {
                 <Field label="Budget type">
                   <FormSelect name="type" id="masterBudgetType" required defaultValue={r?.type === "Open" ? "Open" : "Closed"} options={BUDGET_TYPE_OPTIONS} />
                   <Help>Finance and Admin can add funds to an open budget at any time.</Help>
+                </Field>
+              ) : null}
+              {kind === "budgets" ? (
+                <Field label="Budget date">
+                  <DateInput name="date" value={r?.date} required max={today()} />
+                  <Help>The posting date the budget was approved, which the dashboard counts it from. It can differ from the day it is entered.</Help>
                 </Field>
               ) : null}
               {kind === "projects" || kind === "budgets" ? (
@@ -167,6 +184,12 @@ export function MasterForm({ kind, id }: ModalPropsMap["masterForm"]) {
               ) : null}
               {r ? (
                 <>
+                  <FieldGrid>
+                    <Field label="Revision date">
+                      <DateInput name="revisionDate" required min={earliestChange({ revisions: r.revisions })} max={today()} />
+                      <Help>The posting date of this revision, which the dashboard counts it from: not before the budget date or an earlier revision.</Help>
+                    </Field>
+                  </FieldGrid>
                   <Field label="Revision reason"><TextArea name="reason" required placeholder="Record why the approved budget is being revised." /></Field>
                   <Notice className="mt-0">The original budget and all prior revisions will be preserved.</Notice>
                 </>

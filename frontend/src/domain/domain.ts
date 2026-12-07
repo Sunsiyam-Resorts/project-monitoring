@@ -124,6 +124,28 @@ export function projectProgress(s: State, projectId: string, now: number = Date.
 // balance, total and check treats it as if it did not exist.
 export const isDeleted = (x: { deleted?: unknown } | null | undefined): boolean => !!x?.deleted;
 const liveOrders = (s: State) => s.orders.filter((o) => !o.deleted);
+/** Every budget category an order refers to, as budget and category ids: its allocations
+ * and those of its amendments (pending, approved and refused), before and after. */
+export function orderCategoryRefs(o: Order): { budgetId: string; categoryId: string }[] {
+  const amendments = [o.amendment, ...(o.amendments || []), ...(o.amendmentAttempts || [])];
+  const versions: (Pick<Order, "budgetId" | "allocations"> | null | undefined)[] = [o, ...amendments.flatMap((m) => (m ? [m.previous, m.data] : []))];
+  return versions.flatMap((v) => (v?.allocations || []).map((a) => ({ budgetId: v!.budgetId || o.budgetId, categoryId: a.categoryId })));
+}
+/** A category's name: the current one, or the latest a revision kept after it was deleted. */
+export function categoryName(b: Budget | null | undefined, id: string): string {
+  const c = b?.categories?.find((c) => c.id === id) ||
+    [...(b?.revisions || [])].reverse().flatMap((r) => r.categories || []).find((c) => c.id === id);
+  return c?.name || id;
+}
+/** The name of the first category an order refers to that its budget no longer has, if any:
+ * Admin deleted it from the budget while the order was deleted, so the order cannot return. */
+export function deletedCategory(s: Pick<State, "budgets">, o: Order): string | undefined {
+  for (const ref of orderCategoryRefs(o)) {
+    const b = s.budgets.find((x) => x.id === ref.budgetId);
+    if (!b?.categories?.some((c) => c.id === ref.categoryId)) return categoryName(b, ref.categoryId);
+  }
+  return undefined;
+}
 const liveRequests = (s: State) => s.requests.filter((r) => !r.deleted);
 export const approved = (r: PaymentRequest): boolean =>
   ["Finance", "On Hold", "Documents Required", "Paid"].includes(r.status);
@@ -1092,6 +1114,8 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
         !liveOrders(s).some((x) => x.supplierId === o.supplierId && norm(x.invoice) === norm(o.invoice)),
         `Another request from this supplier now uses invoice ${o.invoice}`,
       );
+    const lost = deletedCategory(s, o);
+    need(lost === undefined, `Budget category ${lost} was deleted, so this request can no longer be restored`);
     const children = s.requests.filter((r) => r.orderId === o.id && r.deleted?.id === o.deleted!.id);
     restoreRecord(o, u, at);
     for (const r of children) restoreRecord(r, u, at);
@@ -1271,6 +1295,7 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
     const rec = structuredClone(d.record);
     need(text(rec.name), "Name required");
     const prev = (s[kind] as MasterRecord[]).find((x) => x.id === rec.id);
+    let removed: Category[] = [];
     if (kind === "companies" || kind === "projects") {
       rec.code = norm(rec.code);
       need(
@@ -1334,12 +1359,13 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
           prev.companyId === rec.companyId && prev.projectId === rec.projectId,
           "Budget company/project cannot change",
         );
-        need(
-          prev.categories!.every((c: Category) =>
-            rec.categories.some((x: Category) => x.id === c.id),
-          ),
-          "Keep existing categories when revising a budget",
-        );
+        // A category can be deleted only when no request refers to it; deleted requests
+        // that do can no longer be restored.
+        removed = prev.categories!.filter((c: Category) => !rec.categories.some((x: Category) => x.id === c.id));
+        for (const c of removed) {
+          const o = liveOrders(s).find((o) => orderCategoryRefs(o).some((r) => r.budgetId === prev.id && r.categoryId === c.id));
+          need(!o, `Category ${c.name} is used by request ${o?.number} and cannot be deleted`);
+        }
         rec.revisions = [
           ...(prev.revisions || []),
           {
@@ -1371,7 +1397,7 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
     else (s[kind] as MasterRecord[]).push(rec);
     entity = rec.id;
     company = rec.companyId;
-    detail = `${kind}: ${rec.name}${d.reason ? " — " + d.reason : ""}`;
+    detail = `${kind}: ${rec.name}${d.reason ? " — " + d.reason : ""}${removed.length ? ` · deleted categories: ${removed.map((c) => c.name).join(", ")}` : ""}`;
   } else if (a.type === "budget.addFunds") {
     // Finance and Admin add funds to an open budget: more to existing categories, or new
     // categories. The budget as it was before is kept as a revision, with what was added.

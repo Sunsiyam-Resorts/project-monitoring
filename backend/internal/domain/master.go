@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strings"
 )
 
 var masterKinds = []string{"companies", "projects", "budgets", "suppliers", "currencies"}
@@ -100,8 +101,9 @@ func (r *Rules) saveMaster(s *State, u *User, d any, now int64) (entity, company
 	if kind == "projects" {
 		need(slices.ContainsFunc(s.Companies, func(c *Company) bool { return strictEqual(dynString(c.ID), member(rec, "companyId")) }), "Select company")
 	}
+	var removed []*Category
 	if kind == "budgets" {
-		r.checkBudget(s, u, d, rec, prev, now)
+		removed = r.checkBudget(s, u, d, rec, prev, now)
 	}
 	if kind == "currencies" {
 		id := norm(member(rec, "id"))
@@ -122,10 +124,21 @@ func (r *Rules) saveMaster(s *State, u *User, d any, now int64) (entity, company
 	if reason := get(d, "reason"); truthy(reason) {
 		detail = detail.(string) + " — " + toString(reason)
 	}
+	if len(removed) > 0 {
+		names := make([]string, len(removed))
+		for i, c := range removed {
+			if c.Name != nil {
+				names[i] = *c.Name
+			}
+		}
+		detail = detail.(string) + " · deleted categories: " + strings.Join(names, ", ")
+	}
 	return rec["id"], member(rec, "companyId"), detail
 }
 
-func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRecord any, now int64) {
+// checkBudget validates and normalises a budget record and, for a revision, keeps the
+// budget as it was. It returns the categories the revision deletes.
+func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRecord any, now int64) (removed []*Category) {
 	need(slices.ContainsFunc(s.Projects, func(p *Project) bool {
 		return strictEqual(dynString(p.ID), member(rec, "projectId")) && strictEqual(dynString(p.CompanyID), member(rec, "companyId"))
 	}), "Select project and company")
@@ -168,11 +181,23 @@ func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRe
 	need(strictEqual(dynString(prev.CompanyID), member(rec, "companyId")) && strictEqual(dynString(prev.ProjectID), member(rec, "projectId")),
 		"Budget company/project cannot change")
 	if prev.Categories == nil {
-		throw("Cannot read properties of undefined (reading 'every')")
+		throw("Cannot read properties of undefined (reading 'filter')")
 	}
+	// A category can be deleted only when no request refers to it; deleted requests that
+	// do can no longer be restored.
 	for _, c := range prev.Categories {
-		need(slices.ContainsFunc(categories, func(x any) bool { return strictEqual(get(x, "id"), dynString(c.ID)) }),
-			"Keep existing categories when revising a budget")
+		if slices.ContainsFunc(categories, func(x any) bool { return strictEqual(get(x, "id"), dynString(c.ID)) }) {
+			continue
+		}
+		removed = append(removed, c)
+	}
+	for _, c := range removed {
+		for _, o := range liveOrders(s) {
+			uses := slices.ContainsFunc(orderCategoryRefs(o), func(ref categoryRef) bool {
+				return sameStr(ref.budgetID, prev.ID) && sameStr(ref.categoryID, c.ID)
+			})
+			need(!uses, "Category "+tpl(c.Name)+" is used by request "+tpl(o.Number)+" and cannot be deleted")
+		}
 	}
 	revisions := []any{}
 	if prev.Revisions != nil {
@@ -187,6 +212,80 @@ func (r *Rules) checkBudget(s *State, u *User, d any, rec map[string]any, prevRe
 		"type":       *strOr(prev.Type, ptr("Closed")),
 		"categories": toDyn(reflectValue(prev.Categories)),
 	})
+	return removed
+}
+
+// categoryRef names a budget category an order refers to.
+type categoryRef struct{ budgetID, categoryID *string }
+
+// orderCategoryRefs is every budget category an order refers to: its allocations and
+// those of its amendments (pending, approved and refused), before and after.
+func orderCategoryRefs(o *Order) []categoryRef {
+	versions := []*Order{o}
+	amendments := append(append([]*Amendment{o.Amendment}, o.Amendments...), o.AmendmentAttempts...)
+	for _, m := range amendments {
+		if m != nil {
+			versions = append(versions, m.Previous, m.Data)
+		}
+	}
+	var refs []categoryRef
+	for _, v := range versions {
+		if v == nil {
+			continue
+		}
+		for _, a := range v.Allocations {
+			refs = append(refs, categoryRef{strOr(v.BudgetID, o.BudgetID), a.CategoryID})
+		}
+	}
+	return refs
+}
+
+// categoryName is a category's current name, or the latest a revision kept after it was
+// deleted; the id when neither has one (nil for undefined).
+func categoryName(b *Budget, id *string) *string {
+	var found *Category
+	if b != nil {
+		for _, c := range b.Categories {
+			if sameStr(c.ID, id) {
+				found = c
+				break
+			}
+		}
+		for i := len(b.Revisions) - 1; found == nil && i >= 0; i-- {
+			if b.Revisions[i] == nil {
+				continue
+			}
+			for _, c := range b.Revisions[i].Categories {
+				if sameStr(c.ID, id) {
+					found = c
+					break
+				}
+			}
+		}
+	}
+	if found == nil {
+		return id
+	}
+	return strOr(found.Name, id)
+}
+
+// deletedCategory is the name of the first category an order refers to that its budget
+// no longer has (Admin deleted it while the order was deleted), or nil. Like the
+// JavaScript rules, a missing category without an id also gives nil.
+func deletedCategory(s *State, o *Order) *string {
+	for _, ref := range orderCategoryRefs(o) {
+		var b *Budget
+		for _, x := range s.Budgets {
+			if sameStr(x.ID, ref.budgetID) {
+				b = x
+				break
+			}
+		}
+		if b == nil || !slices.ContainsFunc(b.Categories, func(c *Category) bool { return sameStr(c.ID, ref.categoryID) }) {
+			return categoryName(b, ref.categoryID)
+		}
+	}
+	return nil
 }
 
 // addFunds is budget.addFunds: Finance and Admin add funds to an open budget, more to

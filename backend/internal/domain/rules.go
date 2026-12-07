@@ -1202,6 +1202,8 @@ func (r *Rules) apply(s *State, u *User, a any, now int64) {
 				return sameStr(x.SupplierID, o.SupplierID) && norm(dynString(x.Invoice)) == invoice
 			}), "Another request from this supplier now uses invoice "+tpl(o.Invoice))
 		}
+		lost := deletedCategory(s, o)
+		need(lost == nil, "Budget category "+tpl(lost)+" was deleted, so this request can no longer be restored")
 		children := filter(s.Requests, func(q *Request) bool {
 			var deletedID any = Undefined
 			if q.Deleted != nil {

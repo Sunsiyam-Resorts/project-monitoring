@@ -6,6 +6,7 @@ import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "../compo
 import { CategoryTable, ReviewHistory } from "../components/Records.tsx";
 import { date, fmt, shortDate } from "../lib/format.ts";
 import { allOrders, allRequests, deletedRecord, nameOf } from "../lib/selectors.ts";
+import { deletedCategory } from "../domain/domain.ts";
 import { useApp, useData } from "../lib/store.ts";
 import { Button } from "@/components/ui/button";
 import { Modal } from "./ModalHost.tsx";
@@ -20,7 +21,9 @@ export function DeletedDetail({ id, kind }: ModalPropsMap["deletedDetail"]) {
   if (!x) return null;
   // A deleted payment request's order is kept, deleted or not.
   const o = (kind === "order" ? x : allOrders(state).find((o) => o.id === x.orderId))!;
-  const del = x.deleted!, blocked = kind === "request" && o.deleted;
+  const del = x.deleted!, lost = kind === "order" ? deletedCategory(state, x) : undefined;
+  const blocked = kind === "request" && o.deleted ? `Restore its request ${text(o.number)} first.`
+    : lost !== undefined ? `Budget category ${lost} was deleted from the budget, so this request can no longer be restored.` : "";
   const notice = (
     <Notice tone="warning" className="mt-0 mb-5" title={`Deleted ${date(del.at)} by ${text(del.by)}`}>
       <p>{del.reason}</p>
@@ -32,7 +35,7 @@ export function DeletedDetail({ id, kind }: ModalPropsMap["deletedDetail"]) {
       <ActionRow className="mt-0 mb-6">
         <Button className="primary" data-action="restoreDeleted" data-kind={kind} data-id={id} disabled={!!blocked} onClick={() => actions.restoreForm(id, kind)}>{`Restore ${kind === "order" ? "request" : "payment request"}`}</Button>
       </ActionRow>
-      {blocked ? <Help className="-mt-3 mb-6">{`Restore its request ${text(o.number)} first.`}</Help> : null}
+      {blocked ? <Help className="-mt-3 mb-6">{blocked}</Help> : null}
     </>
   );
   const grid = (

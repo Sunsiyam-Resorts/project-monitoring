@@ -62,6 +62,15 @@
   - On the right, a small white card: the Sun Siyam Project Monitoring logo centred at its top, then, aligned left, "Welcome back" and one line "Sign in to your project workspace with your Sun Siyam Microsoft account.", any sign-in notice, and the Sign in with Microsoft button, which carries the Microsoft logo in one colour.
   - The page has no appearance button and always shows the light appearance; the appearance the user chose still applies once signed in.
 
+**Revision 9 (December 2026) supersedes everything below where they differ.**
+
+- **Deleting budget categories:** when Admin revises an approved budget (Master Data budget form, with the usual revision reason), a category and its approved amount can be deleted.
+  - A category cannot be deleted while any request refers to it: in its allocations or in any of its amendments (pending, approved or refused), whatever the request's status. The form shows which requests use it, and the server refuses the revision naming one of them.
+  - A category that only deleted requests refer to can be deleted. Those requests can then no longer be restored from the Deleted page: Restore is unavailable there with the deleted category named, and the server refuses `order.restore`. A payment request deleted on its own under such a request stays deleted, as it is restored only after its request.
+  - The budget as it was before keeps the deleted categories in its revision history, so earlier amounts, dashboard trends and the category names shown on deleted requests stay intact.
+  - The audit entry of the revision lists the deleted categories.
+  - A budget keeps at least one category.
+
 The approved first-review contract is documented in [REVIEW-1.md](REVIEW-1.md). It supersedes the earlier testing-release rules below where they differ, including Planning approvals, financial calculations, amendments, payment deletion, numbering and currencies.
 
 ## Temporary Admin data population access

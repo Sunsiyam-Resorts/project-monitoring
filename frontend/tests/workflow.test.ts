@@ -18,6 +18,7 @@ import {
   warnings,
   isOpenBudget,
   canAddFunds,
+  deletedCategory,
 } from "../src/domain/domain.ts";
 import { sampleState } from "./fixtures/sample.ts";
 import type { Budget, Command, Order, PaymentRequest, Role, Settings, State, User } from "../src/domain/types.ts";
@@ -431,6 +432,37 @@ test("Budget revisions keep prior approved values and demand reason", () => {
     reason: "Approved variation",
   });
   assert.equal(x.s.budgets[0].revisions[0].categories[0].amount, 900000);
+});
+test("Admin deletes budget categories no request uses; deleted requests that use them cannot be restored", () => {
+  const x = setup();
+  const revise = (keep: string[]) => {
+    const b = structuredClone(x.s.budgets[0]);
+    b.categories = b.categories.filter((c) => keep.includes(c.id));
+    x.run(x.admin, "master.save", null, { kind: "budgets", record: b, reason: "Scope change" });
+  };
+  revise(["civil0", "mep0"]);
+  assert.deepEqual(x.s.budgets[0].categories.map((c) => c.id), ["civil0", "mep0"]);
+  assert.deepEqual(x.s.budgets[0].revisions.at(-1)!.categories.map((c) => c.id), ["civil0", "mep0", "fit0"]);
+  assert.match(x.s.audit.at(-1)!.detail, /Scope change · deleted categories: Furniture & Finishes$/);
+  // An approved amendment that moved the order off MEP Works still refers to it.
+  for (const id of [x.r.id, x.o.id]) x.run(x.requester, "unlock", id);
+  x.lock(x.admin, x.o.id);
+  x.run(x.admin, "order.amend", x.o.id, { ...x.payload, allocations: [{ categoryId: "civil0", amount: 100000 }], reason: "All civil" });
+  x.run(x.admin, "amendment.approve", x.o.id);
+  assert.deepEqual(x.o.allocations.map((a) => a.categoryId), ["civil0"]);
+  assert.throws(() => revise(["civil0"]), new RegExp(`Category MEP Works is used by request ${x.o.number} and cannot be deleted`));
+  assert.equal(x.s.budgets[0].categories.length, 2);
+  // Once the request is deleted, the category can go, and the request can no longer return.
+  x.lock(x.admin, x.r.id);
+  x.run(x.admin, "request.delete", x.r.id, { reason: "Wrong budget" });
+  x.run(x.admin, "order.delete", x.o.id, { reason: "Wrong budget" });
+  assert.equal(deletedCategory(x.s, x.o), undefined);
+  revise(["civil0"]);
+  assert.equal(deletedCategory(x.s, x.o), "MEP Works");
+  assert.equal(deletedCategory(visibleState(x.s, x.admin), x.o), "MEP Works");
+  assert.throws(() => x.run(x.admin, "order.restore", x.o.id), /Budget category MEP Works was deleted, so this request can no longer be restored/);
+  assert.throws(() => x.run(x.admin, "request.restore", x.r.id), /main request first/);
+  assert.ok(x.o.deleted);
 });
 test("Budgets are Closed unless Admin makes them Open; the type is kept in revisions", () => {
   const x = setup();

@@ -3,6 +3,7 @@
 // until it is restored; its draft payment requests deleted with it come back with it.
 import { Badge, DataTable, Empty, PageHeader, RegionLabel, text } from "../components/ui.tsx";
 import { Money, Sub, TableBody, TableCell, TableHead, TableHeader, TableRow, WORK_TABLE } from "../components/tables.tsx";
+import { deletedCategory } from "../domain/domain.ts";
 import { date } from "../lib/format.ts";
 import { allOrders, allRequests, nameOf } from "../lib/selectors.ts";
 import { useApp, useData } from "../lib/store.ts";
@@ -44,14 +45,15 @@ export function Deleted() {
       <PageHeader title="Deleted" description="Requests and payment requests deleted by Admin. They count nowhere in the portal until restored." />
       <RegionLabel.Provider value="Deleted records">
         <Card className="gap-0 overflow-hidden py-0">
-          <Head title="Deleted records" count={rows.length} note="A request can be deleted only after its processed payment requests are deleted; its drafts go with it. Restore a request before any payment request deleted under it." />
+          <Head title="Deleted records" count={rows.length} note="A request can be deleted only after its processed payment requests are deleted; its drafts go with it. Restore a request before any payment request deleted under it. A request whose budget category was deleted since cannot be restored." />
           {rows.length ? (
             <DataTable className={`deleted-table ${WORK_TABLE}`}>
               <TableHeader><TableRow><TableHead scope="col">Record</TableHead><TableHead scope="col">Supplier / PO</TableHead><TableHead scope="col">Project / Company</TableHead><TableHead scope="col" className="text-right">Amount</TableHead><TableHead scope="col">Status</TableHead><TableHead scope="col">Deleted</TableHead><TableHead scope="col"><span className="sr-only">Actions</span></TableHead></TableRow></TableHeader>
               <TableBody>
                 {rows.map(({ kind, x, o }) => {
                   const drafts = kind === "order" ? requests.filter((r) => r.deleted.withOrder === x.id && r.deleted.id === x.deleted.id) : [];
-                  const blocked = kind === "request" && o?.deleted;
+                  const lost = kind === "order" ? deletedCategory(state, x) : undefined;
+                  const blocked = kind === "request" && o?.deleted ? `Restore ${o.number} first` : lost !== undefined ? `Budget category ${lost} was deleted` : "";
                   return (
                     <TableRow key={kind + x.id}>
                       <TableCell data-label="Record"><strong className="font-semibold">{x.number}</strong><Sub>{(kind === "order" ? "Request" : `Payment request · ${text(o?.number)}`) + (drafts.length ? ` · with draft ${drafts.map((r) => r.number).join(", ")}` : "")}</Sub></TableCell>
@@ -63,9 +65,9 @@ export function Deleted() {
                       <TableCell data-label="Actions">
                         <div className="actions flex justify-end gap-2">
                           <Button variant="outline" size="sm" data-action="openDeleted" data-kind={kind} data-id={x.id} onClick={() => actions.openDeleted(x.id, kind)}>Review</Button>
-                          <Button size="sm" className="primary" data-action="restoreDeleted" data-kind={kind} data-id={x.id} disabled={!!blocked} title={blocked ? `Restore its request ${o!.number} first` : undefined} onClick={() => actions.restoreForm(x.id, kind)}>Restore</Button>
+                          <Button size="sm" className="primary" data-action="restoreDeleted" data-kind={kind} data-id={x.id} disabled={!!blocked} title={blocked || undefined} onClick={() => actions.restoreForm(x.id, kind)}>Restore</Button>
                         </div>
-                        {blocked ? <Sub className="text-right">{`Restore ${o!.number} first`}</Sub> : null}
+                        {blocked ? <Sub className="text-right">{blocked}</Sub> : null}
                       </TableCell>
                     </TableRow>
                   );

@@ -1,7 +1,7 @@
 // Record tables shared by the Requests page and the record dialogs (shadcn Table).
 import { Fragment } from "react";
 import { Minus, Plus } from "lucide-react";
-import { remainingToRequest } from "../domain/domain.ts";
+import { categoryName, remainingToRequest } from "../domain/domain.ts";
 import type { HistoryEntry, Order, PaymentRequest } from "../domain/types.ts";
 import type { RequestTab } from "../lib/types.ts";
 import { Badge, BusyButton, DataTable, Empty, Help, RegionLabel, RowAction, text } from "./ui.tsx";
@@ -100,7 +100,7 @@ export function CategoryTable({ o }: CategoryTableProps) {
       <TableHeader><TableRow><TableHead scope="col">Budget category</TableHead><TableHead scope="col" className="text-right">{`Order allocation ${o.currency}`}</TableHead><TableHead scope="col" className="text-right">USD equivalent</TableHead></TableRow></TableHeader>
       <TableBody>
         {o.allocations.map((a, i) => (
-          <TableRow key={i}><TableCell>{b?.categories.find((c) => c.id === a.categoryId)?.name || a.categoryId}</TableCell><TableCell className="text-right">{fmt(a.amount)}</TableCell><TableCell className="text-right">{fmt(a.amount / o.rate)}</TableCell></TableRow>
+          <TableRow key={i}><TableCell>{categoryName(b, a.categoryId)}</TableCell><TableCell className="text-right">{fmt(a.amount)}</TableCell><TableCell className="text-right">{fmt(a.amount / o.rate)}</TableCell></TableRow>
         ))}
       </TableBody>
     </DataTable>

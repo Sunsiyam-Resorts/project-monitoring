@@ -1314,6 +1314,55 @@ test('Projects list and project pages show task progress; only Planning and Admi
   } finally { w.close(); await w.happyDOM.abort(); }
 });
 
+test("Admin deletes a budget category only when no live request uses it; a deleted request using it cannot be restored", async () => {
+  // Fixed sample: one request holds only a draft payment request; it alone uses a fictional category.
+  const seed = sampleState();
+  const order = seed.orders.find((o) => seed.requests.filter((r) => r.orderId === o.id).every((r) => r.status === "Draft"))!;
+  const budget = seed.budgets.find((b) => b.id === order.budgetId)!;
+  budget.categories.push({ id: "tmpcat", name: "Fictional temporary works", amount: 5000 });
+  order.allocations = [{ categoryId: "tmpcat", amount: order.total }];
+  const w = await app(seed);
+  const row = () => w.document.querySelector('[data-category="tmpcat"]')!;
+  const editBudget = () => {
+    click(w, "[data-page=master]");
+    click(w, "[data-master=budgets]");
+    click(w, `[data-action=editMaster][data-id="${budget.id}"]`);
+  };
+  try {
+    await signIn(w);
+    editBudget();
+    assert.ok(row().querySelector<HTMLButtonElement>("[data-action=removeCategory]")!.disabled);
+    assert.match(row().parentElement!.textContent!, new RegExp(`Used by request ${order.number}`));
+    click(w, "#modal [data-action=close]");
+    await flush();
+    // Once the request is deleted, the category can be deleted with the revision.
+    click(w, "[data-page=requests]");
+    click(w, `[data-action=openOrder][data-id="${order.id}"]`);
+    await flush();
+    click(w, "[data-action=deleteOrder]");
+    w.document.querySelector<HTMLInputElement>("[name=reason]")!.value = "Raised against the wrong budget";
+    submit(w, "[data-form=reason]");
+    await flush();
+    editBudget();
+    const remove = row().querySelector<HTMLButtonElement>("[data-action=removeCategory]")!;
+    assert.equal(remove.disabled, false);
+    click(w, remove);
+    assert.equal(row(), null);
+    assert.match(w.document.querySelector("#modal")!.textContent!, new RegExp(`Deleted request ${order.number} uses this category and can no longer be restored`));
+    w.document.querySelector<TestForm>("[data-form=master]")!.elements.reason.value = "Fictional scope reduction";
+    submit(w, "[data-form=master]");
+    await flush();
+    const saved = serverState().budgets.find((b: any) => b.id === budget.id);
+    assert.equal(saved.categories.some((c: any) => c.id === "tmpcat"), false, toastText(w));
+    assert.ok(saved.revisions.at(-1).categories.some((c: any) => c.id === "tmpcat"));
+    // The Deleted page keeps the request but no longer offers to restore it.
+    click(w, "[data-sidebar=menu-button][data-page=deleted]");
+    const restore = w.document.querySelector<HTMLButtonElement>(`.deleted-table [data-action=restoreDeleted][data-id="${order.id}"]`)!;
+    assert.ok(restore.disabled);
+    assert.match(restore.closest("tr")!.textContent!, /Budget category Fictional temporary works was deleted/);
+  } finally { w.close(); await w.happyDOM.abort(); }
+});
+
 test("Admin deletes payment requests and requests, reviews them on the Deleted page and restores them", async () => {
   // Fixed sample: r0 is Paid; one request holds only a draft payment request.
   const seed = sampleState();

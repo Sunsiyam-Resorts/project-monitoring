@@ -1338,7 +1338,7 @@ func (r *Rules) apply(s *State, u *User, a any, now int64) {
 		entity, company, detail = r.saveMaster(s, u, d, now)
 
 	case isType("budget.addFunds"):
-		entity, company, detail = r.addFunds(s, u, a, d, at)
+		entity, company, detail = r.addFunds(s, u, a, d, at, now)
 
 	case isType("user.save"):
 		entity, detail = r.saveUser(s, u, d)

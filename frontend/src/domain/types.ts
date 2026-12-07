@@ -30,19 +30,25 @@ export interface Task {
 
 export interface Category { id: string; name: string; amount: number }
 
-/** A budget's categories, currency, rate and type before a revision. `added` marks funds
+/** A budget's categories, currency, rate and type before a revision. `at` is when the revision
+ * was saved and `date` its posting date, YYYY-MM-DD (revisions saved before posting dates have
+ * none); `budgetDate` is the budget date before it, when it had one. `added` marks funds
  * added to an open budget: the amounts added by category, in the budget currency. */
 export interface Revision {
   at: string;
+  date?: string;
   by: string;
   reason: string;
   currency?: string;
   rate?: number;
   type?: BudgetType;
+  budgetDate?: string;
   categories: Category[];
   added?: Category[];
 }
 
+/** An approved budget. `date` is the posting date of its approval, YYYY-MM-DD; budgets saved
+ * before budget dates have none until Admin next revises them. */
 export interface Budget {
   id: string;
   name: string;
@@ -51,6 +57,7 @@ export interface Budget {
   currency: string;
   rate: number;
   type?: BudgetType;
+  date?: string;
   categories: Category[];
   revisions: Revision[];
 }

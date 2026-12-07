@@ -97,11 +97,12 @@ const periodLabel = (t: number) => new Date(t).toLocaleDateString("en-GB", { mon
 const monthName = (t: number) => new Date(t).toLocaleDateString("en-GB", { month: "short", timeZone: "UTC" });
 const rowLength = (values: number[]) => Math.max(...values.map((v) => figureLength(fmt(v))));
 
-export interface OverviewProps { company: string; project: string; before?: ReactNode; after?: ReactNode }
-export function Overview({ company, project, before = null, after = null }: OverviewProps) {
+/** budgetId narrows the figures to one budget and the orders charged to it. */
+export interface OverviewProps { company: string; project: string; budgetId?: string; before?: ReactNode; after?: ReactNode }
+export function Overview({ company, project, budgetId = "", before = null, after = null }: OverviewProps) {
   const { state } = useData();
-  const k = useMemo(() => kpis(state, company, project), [state, company, project]);
-  const trend = useMemo(() => kpiTrend(state, company, project), [state, company, project]);
+  const k = useMemo(() => kpis(state, company, project, budgetId), [state, company, project, budgetId]);
+  const trend = useMemo(() => kpiTrend(state, company, project, { budgetId }), [state, company, project, budgetId]);
   const lastMonth = trend.budget.at(-1)?.start ?? Date.now();
   const caption = `YTD · ${monthName(trend.budget[0]?.start ?? lastMonth)}–${monthName(lastMonth)} ${new Date(lastMonth).getUTCFullYear()}`;
   const chart = { fmt, periodLabel, monthLabel: monthName, caption };

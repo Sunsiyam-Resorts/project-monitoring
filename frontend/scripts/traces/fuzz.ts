@@ -59,8 +59,8 @@ function fixture() {
   s.companies.push({ id: 'c1', name: 'Fictional Lagoon Resort', code: 'FLR' }, { id: 'c2', name: 'Fictional Reef Hotel', code: 'FRH' });
   s.projects.push({ id: 'p1', companyId: 'c1', name: 'Villa Upgrade', code: 'VU' }, { id: 'p2', companyId: 'c1', name: 'Spa Build', code: 'SB' }, { id: 'p3', companyId: 'c2', name: 'Jetty Repair', code: 'JR' });
   s.budgets.push(
-    { id: 'b1', companyId: 'c1', projectId: 'p1', name: 'Villa budget', currency: 'USD', rate: 1, type: 'Open', categories: [{ id: 'k1', name: 'Civil', amount: 50000 }, { id: 'k2', name: 'MEP', amount: 20000 }], revisions: [] },
-    { id: 'b2', companyId: 'c1', projectId: 'p2', name: 'Spa budget', currency: 'MVR', rate: 15.42, categories: [{ id: 'k3', name: 'Fit-out', amount: 300000 }], revisions: [] },
+    { id: 'b1', companyId: 'c1', projectId: 'p1', name: 'Villa budget', currency: 'USD', rate: 1, type: 'Open', date: '2026-02-01', categories: [{ id: 'k1', name: 'Civil', amount: 50000 }, { id: 'k2', name: 'MEP', amount: 20000 }], revisions: [] },
+    { id: 'b2', companyId: 'c1', projectId: 'p2', name: 'Spa budget', currency: 'MVR', rate: 15.42, date: '2026-03-15', categories: [{ id: 'k3', name: 'Fit-out', amount: 300000 }], revisions: [] },
     { id: 'b3', companyId: 'c2', projectId: 'p3', name: 'Jetty budget', currency: 'USD', rate: 1, categories: [{ id: 'k4', name: 'Marine', amount: 80000 }], revisions: [] },
   );
   s.suppliers.push({ id: 's1', name: 'Fictional Builders', email: 'builders@example.test' }, { id: 's2', name: 'Fictional Marine' });
@@ -317,7 +317,7 @@ function step(s: Loose) {
         [{ name: 'Same', amount: 1 }, { name: ' same ', amount: 2 }],
         [], 'none', [null], [5], undefined,
       ]);
-      const data = chance(0.95) ? { reason: chance(0.7) ? 'Fictional top-up' : pick(['', '  ', undefined, 5]), categories } : pick([null, 'text']);
+      const data = chance(0.95) ? { reason: chance(0.7) ? 'Fictional top-up' : pick(['', '  ', undefined, 5]), date: postingDate(), categories } : pick([null, 'text']);
       return run(s, actor, { type: 'budget.addFunds', id: b.id, data });
     }
     case 'user.save': return run(s, user.role === 'Admin' || chance(0.3) ? user : s.users[0], userCommand(s));
@@ -369,6 +369,12 @@ function step(s: Loose) {
   }
 }
 
+// A budget, revision or funds posting date: usually valid, in or out of order, sometimes not.
+function postingDate(): unknown {
+  return chance(0.85) ? pick(['2026-01-15', '2026-03-01', '2026-06-30', ' 2026-08-01 ', D.today(now)])
+    : pick(['', undefined, 5, '2026-02-31', '2026-13-01', '01/03/2026', '2099-01-01']);
+}
+
 function masterCommand(s: Loose) {
   const kind = pick(['companies', 'projects', 'budgets', 'suppliers', 'currencies', 'currencies']);
   const prev = s[kind].length && chance(0.4) ? structuredClone(pick(s[kind])) : null;
@@ -380,12 +386,14 @@ function masterCommand(s: Loose) {
   if (kind === 'budgets') {
     record = prev
       ? { ...prev, categories: chance(0.8) ? prev.categories.map((c: Loose) => ({ ...c, amount: Number(c.amount) + pick([0, 1000, -10]) })).concat(chance(0.3) ? [{ id: 'kn' + int(1, 9), name: 'Extra', amount: 500 }] : []) : prev.categories.slice(1),
-          currency: pick([prev.currency, prev.currency, 'EUR', undefined]), companyId: chance(0.9) ? prev.companyId : 'c2', type: pick([prev.type, prev.type, 'Open', 'Closed', 'open', undefined]) }
-      : { name: 'Fictional budget ' + int(1, 9), companyId: 'c1', projectId: pick(['p1', 'p2', 'p3']), currency: pick(['USD', 'MVR', undefined, 'XXX']), type: pick(['Open', 'Closed', undefined, 5]),
+          currency: pick([prev.currency, prev.currency, 'EUR', undefined]), companyId: chance(0.9) ? prev.companyId : 'c2', type: pick([prev.type, prev.type, 'Open', 'Closed', 'open', undefined]),
+          date: chance(0.7) && prev.date ? prev.date : postingDate() }
+      : { name: 'Fictional budget ' + int(1, 9), companyId: 'c1', projectId: pick(['p1', 'p2', 'p3']), currency: pick(['USD', 'MVR', undefined, 'XXX']), type: pick(['Open', 'Closed', undefined, 5]), date: postingDate(),
           categories: pick([[{ id: 'kn1', name: 'Works', amount: 1000 }], [{ id: 'kn2', name: 'A', amount: '200' }, { id: 'kn3', name: 'a', amount: 1 }], [], [{ name: 'NoId', amount: 1 }], [{ id: 'kn4', name: '', amount: 5 }], [{ id: 'kn5', name: 'Neg', amount: -5 }]]) };
   }
   if (!chance(0.95)) record.name = pick(['', '   ', undefined]);
-  return { type: 'master.save', data: { kind, record, reason: prev && kind === 'budgets' ? reason() : pick([undefined, '', 'Fictional note']) } };
+  const date = prev && kind === 'budgets' ? { date: postingDate() } : {};
+  return { type: 'master.save', data: { kind, record, reason: prev && kind === 'budgets' ? reason() : pick([undefined, '', 'Fictional note']), ...date } };
 }
 
 function userCommand(s: Loose) {
@@ -406,7 +414,7 @@ function userCommand(s: Loose) {
 function importCommand(s: Loose) {
   const kind = pick(['companies', 'projects', 'suppliers', 'currencies', 'budgets', 'orders', 'orders', 'payments', 'payments', 'paymentUpdates', 'paymentUpdates', 'paymentUpdates', 'toString', 'constructor', '__proto__', 'nope']);
   const table: Record<string, string[]> = { companies: ['Name', 'Short code'], projects: ['Name', 'Short code', 'Company'], suppliers: ['Name', 'Email'], currencies: ['Name', 'Currency code', 'Currency units per USD 1'],
-    budgets: ['Name', 'Company', 'Project', 'Budget currency', 'Categories'],
+    budgets: ['Name', 'Company', 'Project', 'Budget currency', 'Budget date', 'Categories'],
     orders: ['Company', 'Project', 'Approved budget', 'Supplier', 'PO number', 'Invoice number', 'Currency', 'Full order amount', 'Description', 'Budget category allocations', 'Supporting PDFs', 'Payment request date', 'Payment currency', 'Payment request %', 'Payment Amount', 'Payment terms'],
     payments: ['Main request number', 'Payment request date', 'Payment currency', 'Payment request %', 'Payment Amount', 'Payment terms'],
     paymentUpdates: ['Payment request reference', 'Main request number', 'Supplier', 'Currency', 'Amount', 'Current status', 'New status', 'Payment type', 'Payment date', 'Remark'] };
@@ -414,7 +422,7 @@ function importCommand(s: Loose) {
   const n = int(1, 999);
   const good: Bag = {
     Name: kind === 'budgets' ? `Imported budget ${n}` : `Fictional Import ${n}`, 'Short code': `FI${n}`, Company: 'FLR', Project: 'VU', Email: pick(['', 'imp@example.test']),
-    'Currency code': pick(['chf', 'JPY', 'sgd']), 'Currency units per USD 1': '0.9', 'Budget currency': 'usd', Categories: 'Civil:1000 | MEP:200',
+    'Currency code': pick(['chf', 'JPY', 'sgd']), 'Currency units per USD 1': '0.9', 'Budget currency': 'usd', 'Budget date': '01/03/2026', Categories: 'Civil:1000 | MEP:200',
     'Approved budget': 'Villa budget', Supplier: 'Fictional Builders', 'PO number': `IPO-${n}`, 'Invoice number': '', Currency: 'usd', 'Full order amount': '1000',
     Description: 'Imported fictional works', 'Budget category allocations': pick(['Civil:1000', 'Civil:600 | MEP:400']), 'Supporting PDFs': pick(['', 'doc-1.pdf']),
     'Payment request date': '', 'Payment currency': '', 'Payment request %': pick(['25', '']), 'Payment Amount': '', 'Payment terms': '',
@@ -444,6 +452,7 @@ function importCommand(s: Loose) {
       case 'Currency code': return pick(['chf', 'USD', 'jpy']);
       case 'Currency units per USD 1': return pick(['0.9', '1,000', 'x', '.5', '5.']);
       case 'Budget currency': return pick(['usd', 'MVR']);
+      case 'Budget date': return pick(['', '01/03/2026', '31/04/2026', '01/01/2099', '2026-03-01']);
       case 'Categories': return pick(['Civil:1000 | MEP:200', 'Civil:1,000', 'NoAmount', ':5']);
       case 'Approved budget': return pick(['Villa budget', 'b1', 'b2', 'nope']);
       case 'Supplier': return pick(['Fictional Builders', 's2', 'nope']);

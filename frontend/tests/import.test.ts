@@ -59,10 +59,11 @@ test('Master preview is read-only and a duplicate batch rolls back every row', (
 test('Imports create related master data and preserve existing currency and budget history', () => {
   const s = sampleState(), u = admin(s), company = s.companies[0];
   run(s, u, 'projects', rowsFor('projects', [{ Name: 'Fictional Import Project', 'Short code': 'IPR', Company: company.name }]));
-  run(s, u, 'budgets', rowsFor('budgets', [{ Name: 'Fictional Import Budget', Company: company.name, Project: 'IPR', 'Budget currency': 'USD', Categories: 'Civil:100 | MEP:200' }]));
+  run(s, u, 'budgets', rowsFor('budgets', [{ Name: 'Fictional Import Budget', Company: company.name, Project: 'IPR', 'Budget currency': 'USD', 'Budget date': '01/03/2026', Categories: 'Civil:100 | MEP:200' }]));
+  assert.equal(s.budgets.at(-1)!.date, '2026-03-01');
   const b = structuredClone(s.budgets.at(-1)!);
   assert.deepEqual(b.categories.map(c => c.amount), [100, 200]);
-  const duplicate = rowsFor('budgets', [{ Name: b.name, Company: company.name, Project: 'IPR', 'Budget currency': 'USD', Categories: 'Civil:500' }]);
+  const duplicate = rowsFor('budgets', [{ Name: b.name, Company: company.name, Project: 'IPR', 'Budget currency': 'USD', 'Budget date': '01/03/2026', Categories: 'Civil:500' }]);
   assert.throws(() => run(s, u, 'budgets', duplicate), /revise it/);
   assert.deepEqual(s.budgets.at(-1), b);
   assert.throws(() => run(s, u, 'currencies', rowsFor('currencies', [{ Name: 'Changed USD', 'Currency code': 'USD', 'Currency units per USD 1': '2' }])), /already exists/);

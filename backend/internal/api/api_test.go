@@ -325,7 +325,7 @@ func TestSignInStateCommandsFilesAndLogout(t *testing.T) {
 	company := *s.Companies[0].ID
 	expect(t, f.post("command", `{"type":"master.save","data":{"kind":"projects","record":{"name":"Fictional Villas","code":"FV","companyId":"`+company+`"}}}`, cookie), 200, "")
 	project := *f.store.load().Projects[0].ID
-	expect(t, f.post("command", `{"type":"master.save","data":{"kind":"budgets","record":{"name":"Fictional budget","companyId":"`+company+`","projectId":"`+project+`","currency":"USD","categories":[{"id":"cat-1","name":"Civil","amount":1000}]}}}`, cookie), 200, "")
+	expect(t, f.post("command", `{"type":"master.save","data":{"kind":"budgets","record":{"name":"Fictional budget","companyId":"`+company+`","projectId":"`+project+`","currency":"USD","date":"2026-01-01","categories":[{"id":"cat-1","name":"Civil","amount":1000}]}}}`, cookie), 200, "")
 	expect(t, f.post("command", `{"type":"master.save","data":{"kind":"companies","record":{"name":"Other","code":"x"}}}`, cookie), 400, "Short code must contain 2–12 letters or digits")
 	s = f.store.load()
 	order := `{"type":"order.create","data":{"companyId":"` + company + `","projectId":"` + project + `","budgetId":"` + *s.Budgets[0].ID +

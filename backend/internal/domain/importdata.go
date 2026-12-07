@@ -17,7 +17,7 @@ var ImportFields = map[string][]string{
 	"projects":   {"Name", "Short code", "Company"},
 	"suppliers":  {"Name", "Email"},
 	"currencies": {"Name", "Currency code", "Currency units per USD 1"},
-	"budgets":    {"Name", "Company", "Project", "Budget currency", "Categories"},
+	"budgets":    {"Name", "Company", "Project", "Budget currency", "Budget date", "Categories"},
 	"orders": {"Company", "Project", "Approved budget", "Supplier", "PO number", "Invoice number", "Currency",
 		"Full order amount", "Description", "Budget category allocations", "Supporting PDFs",
 		"Payment request date", "Payment currency", "Payment request %", "Payment Amount", "Payment terms"},
@@ -348,6 +348,8 @@ func (r *Rules) importCommand(s *State, u *User, kind, v, files any) map[string]
 		need(!slices.ContainsFunc(s.Budgets, func(b *Budget) bool { return sameStr(b.ProjectID, project.ID) && importNorm(dynString(b.Name)) == name }),
 			"Budget already exists; revise it using Master Data")
 		record["currency"] = upperOf(get(v, "Budget currency"), "v.Budget currency")
+		record["date"] = importDate(get(v, "Budget date"), "Budget date")
+		need(record["date"] != "", "Enter the Budget date")
 		var categories []any
 		for _, c := range importCategories(get(v, "Categories")) {
 			categories = append(categories, map[string]any{"name": c.name, "amount": c.amount, "id": r.randomID()})

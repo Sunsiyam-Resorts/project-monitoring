@@ -19,7 +19,7 @@ export function initialState(): AppState {
     loginNotice: "",
     // Navigation, scope and list controls (kept for the session, like the legacy module variables).
     page: "dashboard", tab: "requests", masterTab: "companies",
-    company: "", project: "", from: "", to: "", search: "", statusFilter: "", financeOnly: false,
+    company: "", project: "", budget: "", from: "", to: "", search: "", statusFilter: "", financeOnly: false,
     sortOrder: "date-desc", masterSearch: "", userSearch: "", projectSearch: "", budgetSearch: "", projectId: "",
     auditSearch: "", auditFilter: emptyAuditFilter(), auditPageNo: 1,
     filtersExpanded: false,
@@ -33,15 +33,17 @@ export function initialState(): AppState {
   };
 }
 
-// The selected company must stay visible to the user; a vanished project page falls back to
-// the list; a page the user's role may not open falls back to the role's first page.
+// The selected company and budget must stay visible to the user; a vanished project page
+// falls back to the list; a page the user's role may not open falls back to the role's
+// first page.
 function normalise(s: AppState): AppState {
   if (!s.state) return s;
   const pages = allowedPages(s.user);
   if (s.user && !pages.includes(s.page)) s = { ...s, page: pages[0] };
   const tabs = masterTabs(s.user);
   if (tabs.length && !tabs.includes(s.masterTab)) s = { ...s, masterTab: tabs[0] };
-  if (s.company && !s.state!.companies.some((c) => c.id === s.company)) s = { ...s, company: "", project: "" };
+  if (s.company && !s.state!.companies.some((c) => c.id === s.company)) s = { ...s, company: "", project: "", budget: "" };
+  if (s.budget && !s.state!.budgets.some((b) => b.id === s.budget)) s = { ...s, budget: "" };
   if (s.page === "project" && !s.state!.projects.some((p) => p.id === s.projectId)) s = { ...s, page: "projects" };
   return s;
 }

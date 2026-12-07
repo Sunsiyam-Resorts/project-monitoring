@@ -21,6 +21,7 @@ export function sampleState({ history = false }: { history?: boolean } = {}): St
   s.budgets = s.projects.map((p, i) => ({
     id: "b" + i,
     name: "Approved BOQ 2026",
+    date: "2026-01-01",
     companyId: p.companyId,
     projectId: p.id,
     categories: [

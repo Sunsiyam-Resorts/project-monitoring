@@ -204,7 +204,7 @@ export function createActions(store: Store) {
     focus($("#auditAction"));
   }
 
-  const clearFilters = () => set({ company: "", project: "", from: "", to: "", statusFilter: "", search: "", financeOnly: false });
+  const clearFilters = () => set({ company: "", project: "", budget: "", from: "", to: "", statusFilter: "", search: "", financeOnly: false });
 
   function queue(target: string) {
     const tab: RequestTab = target === "Finance" ? "finance" : target === "commitments" ? "balance" : target === "inbox" ? "inbox" : "requests";
@@ -212,10 +212,14 @@ export function createActions(store: Store) {
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 
-  // Scope and filter selects keep focus where the user left it.
+  // Scope and filter selects keep focus where the user left it. A budget belongs to one
+  // project: choosing it selects that project, and choosing another project (or all
+  // projects) drops it.
   function setFilter(id: FilterId, value: string) {
-    if (id === "company" || id === "drawerCompany") commit({ company: value, project: "", drawerOpen: false });
-    else if (id === "project") commit({ project: value });
+    const budgetOf = (budgetId: string) => get().state?.budgets.find((b) => b.id === budgetId);
+    if (id === "company" || id === "drawerCompany") commit({ company: value, project: "", budget: "", drawerOpen: false });
+    else if (id === "project") commit({ project: value, ...(value && budgetOf(get().budget)?.projectId === value ? {} : { budget: "" }) });
+    else if (id === "budget") commit({ budget: value, ...(value ? { project: budgetOf(value)?.projectId ?? get().project } : {}) });
     else if (id === "from") commit({ from: value });
     else if (id === "to") commit({ to: value });
     else if (id === "statusFilter") commit({ statusFilter: value, financeOnly: false });
@@ -458,6 +462,7 @@ export function createActions(store: Store) {
     if (kind === "budgets") {
       record.currency = d.currency;
       record.type = d.type;
+      record.date = d.date;
     }
     if (kind === "projects" || kind === "budgets") record.companyId = old?.companyId || d.companyId;
     if (kind === "suppliers") record.email = d.email;
@@ -473,7 +478,7 @@ export function createActions(store: Store) {
         amount: Number(row.querySelector<HTMLInputElement>("[name=categoryAmount]")!.value),
       }));
     }
-    await command({ type: "master.save", data: { kind, record, reason: d.reason } });
+    await command({ type: "master.save", data: { kind, record, reason: d.reason, ...(kind === "budgets" && id ? { date: d.revisionDate } : {}) } });
     await closeModal();
     toast("Master data saved");
   }
@@ -488,7 +493,7 @@ export function createActions(store: Store) {
         name: row.querySelector<HTMLInputElement>("[name=categoryName]")!.value,
         amount: Number(row.querySelector<HTMLInputElement>("[name=categoryAmount]")!.value),
       });
-    await command({ type: "budget.addFunds", id, data: { reason: fd.get("reason"), categories } });
+    await command({ type: "budget.addFunds", id, data: { reason: fd.get("reason"), date: fd.get("date"), categories } });
     await closeModal();
     toast("Funds added");
   }
@@ -545,7 +550,7 @@ export function createActions(store: Store) {
     auditGo: g(auditGo), auditClear: g(auditClear), clearFilters: g(clearFilters), queue: g(queue),
     setFilter: g(setFilter, "success"), setAuditFilter: g(setAuditFilter, "success"), setSearch, setSortOrder: g(setSortOrder, "success"),
     openNavigation, closeNavigation: g(closeNavigation),
-    exportSummary: g(() => { const s = get(); csvExport(s.state!, s.company, s.project); }),
+    exportSummary: g(() => { const s = get(); csvExport(s.state!, s.company, s.project, s.budget); }),
     // Records and dialogs.
     closeModal: g(closeModal),
     openOrder: g((id: string, paymentId?: string | null) => openRecord(id, "order", paymentId)),

@@ -65,6 +65,7 @@ type Budget struct {
 	Currency   *string     `json:"currency"`
 	Rate       *float64    `json:"rate"`
 	Type       *string     `json:"type"` // Closed (also when absent) or Open
+	Date       *string     `json:"date"` // posting date of the approval, YYYY-MM-DD; absent on older budgets
 	Categories []*Category `json:"categories"`
 	Revisions  []*Revision `json:"revisions"`
 	Extra      Extra
@@ -77,15 +78,19 @@ type Category struct {
 	Extra  Extra
 }
 
-// Revision keeps a budget's categories, currency, rate and type before a revision. Added
-// marks funds added to an open budget: the amounts added by category.
+// Revision keeps a budget's categories, currency, rate and type before a revision. At is
+// when the revision was saved and Date its posting date (absent on older revisions);
+// BudgetDate is the budget date before it, when it had one. Added marks funds added to an
+// open budget: the amounts added by category.
 type Revision struct {
 	At         *string     `json:"at"`
+	Date       *string     `json:"date"`
 	By         *string     `json:"by"`
 	Reason     *string     `json:"reason"`
 	Currency   *string     `json:"currency"`
 	Rate       *float64    `json:"rate"`
 	Type       *string     `json:"type"`
+	BudgetDate *string     `json:"budgetDate"`
 	Categories []*Category `json:"categories"`
 	Added      []*Category `json:"added"`
 	Extra      Extra

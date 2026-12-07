@@ -40,7 +40,8 @@ const fail = (m: string): never => {
   },
   positive = (n: unknown) => Number.isFinite(Number(n)) && Number(n) > 0,
   text = (v: unknown) => String(v ?? "").trim(),
-  norm = (v: unknown) => text(v).toUpperCase().replace(/\s+/g, " ");
+  norm = (v: unknown) => text(v).toUpperCase().replace(/\s+/g, " "),
+  isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 export const today = (now: number = Date.now()): string =>
   new Intl.DateTimeFormat("en-CA", {
     timeZone: "Indian/Maldives",
@@ -147,6 +148,9 @@ export function deletedCategory(s: Pick<State, "budgets">, o: Order): string | u
   return undefined;
 }
 const liveRequests = (s: State) => s.requests.filter((r) => !r.deleted);
+/** The posting dates of a budget's revisions; revisions saved before they had one have none. */
+const revisionDates = (b: Partial<Pick<Budget, "revisions">>): string[] =>
+  (b.revisions || []).map((v) => v?.date).filter((x): x is string => !!x);
 export const approved = (r: PaymentRequest): boolean =>
   ["Finance", "On Hold", "Documents Required", "Paid"].includes(r.status);
 const onHold = (r: PaymentRequest) => r.status === "On Hold" ||
@@ -184,30 +188,59 @@ export const canReject = (u: User, r: Reviewed): boolean =>
 // Year-to-date monthly trend of the seven dashboard figures, rebuilt only from dated
 // records. One bucket per calendar month (UTC) from 1 January to now; the current
 // month runs to now. Each bucket carries open/close/high/low in USD, and the last
-// close equals the current kpis() figures for the same scope.
-// Sources: budget revisions (each keeps its previous categories, rate and time),
-// order commitment dates, each payment request's final approval time, its payment
-// time, and the audit trail's hold / resume / pay / reject events for that request.
-// Limits: a budget's creation date is not recorded, so it counts from 1 January; an
-// amended order counts at its current value from its commitment date; a request on
-// hold with no recorded hold event counts as held from its latest Finance remark.
+// close equals the current kpis() figures for the same scope (company, project and, with
+// budgetId, one budget and the orders charged to it).
+// Figures follow posting dates, not the day a record was entered: a budget counts from its
+// budget date and each revision or addition of funds from its own date; an order is
+// utilized from the earliest request date of its payment requests sent to Finance; a
+// payment request counts from its request date and is paid on its payment date. Holds,
+// releases and rejections have no posting date and count from when they were recorded
+// (the audit trail's hold / resume / reject events). Dates after today count today.
+// Fallbacks for records saved before posting dates: a budget without a date counts from
+// 1 January and a revision without one from when it was saved; an order whose payment
+// requests have no date counts from its commitment time. Limits: an amended order counts
+// at its current value from its commitment date; a request on hold with no recorded hold
+// event counts as held from its latest Finance remark.
 export type TrendKey = "budget" | "utilized" | "available" | "paid" | "outstanding" | "hold" | "balance";
 /** One month of a dashboard figure, in USD; start and end are epoch milliseconds. */
 export interface TrendBucket { start: number; end: number; open: number; close: number; high: number; low: number }
 export type KpiTrend = Record<TrendKey, TrendBucket[]>;
-export function kpiTrend(s: State, company = "", project = "", { now = Date.now() }: { now?: number } = {}): KpiTrend {
+export function kpiTrend(s: State, company = "", project = "", { now = Date.now(), budgetId = "" }: { now?: number; budgetId?: string } = {}): KpiTrend {
   const inScope = (x: { companyId: string; projectId: string }) => (!company || x.companyId === company) && (!project || x.projectId === project);
-  const bs = s.budgets.filter(inScope);
-  const scoped = liveOrders(s).filter(inScope);
+  const bs = s.budgets.filter((b) => inScope(b) && (!budgetId || b.id === budgetId));
+  const scoped = liveOrders(s).filter((o) => inScope(o) && (!budgetId || o.budgetId === budgetId));
   const os = scoped.filter((o) => committed(s, o));
   const live = new Map(scoped.filter((o) => !o.rejectedAt).map((o) => [o.id, o]));
   const time = (v: string | undefined) => (v ? Date.parse(v) : NaN);
+  // A posting date (a YYYY-MM-DD day counts from midnight UTC), or the fallback time when
+  // there is none; never later than now, so the last value is the current figure.
+  const posted = (day: string | undefined, fallback: number) => {
+    const t = time(day);
+    return Math.min(Number.isFinite(t) ? t : fallback, now);
+  };
   const revisionValue = (rev: { categories: { amount: number }[]; rate?: number }) =>
     money(rev.categories.reduce((a, c) => a + Number(c.amount), 0) / (rev.rate || 1));
+  const budgetStart = (b: Budget) => posted(b.date, -Infinity);
+  const changedAt = (rev: Budget["revisions"][number]) => posted(rev.date, time(rev.at));
+  // Revision i holds the budget before change i, which replaced it with revision i + 1 (or
+  // the current budget). The value at t follows the latest change posted by then.
   const budgetValueAt = (b: Budget, t: number) => {
-    const next = (b.revisions || []).find((rev) => time(rev.at) > t);
-    return next ? revisionValue(next) : budgetAmount(b);
+    if (t < budgetStart(b)) return 0;
+    const revs = b.revisions || [];
+    let last = -1;
+    revs.forEach((rev, i) => { if (changedAt(rev) <= t) last = i; });
+    return last + 1 < revs.length ? revisionValue(revs[last + 1]) : budgetAmount(b);
   };
+  // An order is utilized from the earliest request date of its payment requests sent to
+  // Finance (the first one commits it), or from its commitment time when none has a date.
+  const sent = (r: PaymentRequest) => !!r.finalApprovedAt || approved(r) || r.status === "Rejected";
+  const committedOn = (o: Order) => {
+    const days = liveRequests(s)
+      .filter((r) => r.orderId === o.id && (sent(r) || r.id === o.commitmentRequestId))
+      .map((r) => time(r.date)).filter(Number.isFinite);
+    return posted(undefined, days.length ? Math.min(...days) : time(o.committedAt));
+  };
+  const commitments = new Map(os.map((o) => [o.id, committedOn(o)]));
   const events = (r: PaymentRequest) => (s.audit || [])
     .filter((a) => a.entity === r.id && ["request.hold", "request.resume", "request.pay", "request.reject"].includes(a.action))
     .map((a) => ({ action: a.action, at: time(a.at) }))
@@ -215,15 +248,18 @@ export function kpiTrend(s: State, company = "", project = "", { now = Date.now(
   const requests = liveRequests(s).filter((r) => live.has(r.orderId)).map((r) => {
     const o = live.get(r.orderId);
     const log = events(r);
-    const approvedAt = r.finalApprovedAt
+    // Sent to Finance: counted from its request date, or from when it was sent without one.
+    const sentAt = r.finalApprovedAt
       ? time(r.finalApprovedAt)
-      : approved(r) || r.status === "Rejected"
+      : sent(r)
         ? Math.max(...(r.approvals || []).map((x) => time(x.at)).filter(Number.isFinite), -Infinity)
         : NaN;
     const rejectedAt = r.status === "Rejected"
       ? (log.filter((e) => e.action === "request.reject").at(-1)?.at ?? -Infinity)
       : Infinity;
-    const paidAt = r.status === "Paid" && r.payment ? time(r.payment.at || r.payment.date) : Infinity;
+    const paidAt = r.status === "Paid" && r.payment ? posted(r.payment.date, time(r.payment.at)) : Infinity;
+    // A payment dated before its request counts as requested when it was paid.
+    const approvedAt = Number.isFinite(sentAt) ? Math.min(posted(r.date, sentAt), paidAt) : NaN;
     const holds = log.filter((e) => e.action !== "request.reject");
     const heldByLog = (t: number) => holds.filter((e) => e.at <= t).at(-1)?.action === "request.hold";
     // A request held now but without a recorded hold event: held since its latest remark.
@@ -239,7 +275,7 @@ export function kpiTrend(s: State, company = "", project = "", { now = Date.now(
   });
   const values = (t: number): Record<TrendKey, number> => {
     const budget = money(bs.reduce((a, b) => a + budgetValueAt(b, t), 0));
-    const utilized = money(os.filter((o) => time(o.committedAt) <= t).reduce((a, o) => a + totalUSD(s, o), 0));
+    const utilized = money(os.filter((o) => commitments.get(o.id)! <= t).reduce((a, o) => a + totalUSD(s, o), 0));
     let paid = 0, hold = 0, outstanding = 0;
     for (const r of requests) {
       if (!(r.approvedAt <= t) || r.rejectedAt <= t) continue;
@@ -254,8 +290,8 @@ export function kpiTrend(s: State, company = "", project = "", { now = Date.now(
     };
   };
   const eventTimes = [
-    ...bs.flatMap((b) => (b.revisions || []).map((rev) => time(rev.at))),
-    ...os.map((o) => time(o.committedAt)),
+    ...bs.flatMap((b) => [budgetStart(b), ...(b.revisions || []).map(changedAt)]),
+    ...commitments.values(),
     ...requests.flatMap((r) => [r.approvedAt, r.paidAt, r.rejectedAt]),
     ...(s.audit || []).filter((a) => a.action === "request.hold" || a.action === "request.resume").map((a) => time(a.at)),
   ].filter(Number.isFinite);
@@ -264,7 +300,10 @@ export function kpiTrend(s: State, company = "", project = "", { now = Date.now(
   const series: KpiTrend = { budget: [], utilized: [], available: [], paid: [], outstanding: [], hold: [], balance: [] };
   for (let i = 0; i < months; i++) {
     const t0 = Date.UTC(year, i, 1), t1 = i === months - 1 ? now : Date.UTC(year, i + 1, 1);
-    const points = [t0, ...eventTimes.filter((t) => t > t0 && t <= t1), t1].map(values);
+    // A past month closes just before the next one starts, so a posting dated the 1st (midnight
+    // UTC) falls in its own month.
+    const last = i === months - 1 ? t1 : t1 - 1;
+    const points = [t0, ...eventTimes.filter((t) => t > t0 && t <= last), last].map(values);
     for (const key of Object.keys(series) as TrendKey[]) {
       const v = points.map((p) => p[key]);
       series[key].push({ start: t0, end: t1, open: v[0], close: v[v.length - 1], high: Math.max(...v), low: Math.min(...v) });
@@ -278,18 +317,20 @@ export interface Kpis {
   finance: number; hold: number; balance: number; notReceived: number; approval: number; projects: number;
   orders: number; requests: number;
 }
-export function kpis(s: State, company = "", project = ""): Kpis {
+export function kpis(s: State, company = "", project = "", budgetId = ""): Kpis {
   const os = liveOrders(s).filter(
       (o) =>
         (!company || o.companyId === company) &&
-        (!project || o.projectId === project),
+        (!project || o.projectId === project) &&
+        (!budgetId || o.budgetId === budgetId),
     ),
     ids = new Set(os.filter((o) => !o.rejectedAt).map((o) => o.id)),
     rs = liveRequests(s).filter((r) => ids.has(r.orderId) && approved(r));
   const bs = s.budgets.filter(
     (b) =>
       (!company || b.companyId === company) &&
-      (!project || b.projectId === project),
+      (!project || b.projectId === project) &&
+      (!budgetId || b.id === budgetId),
   );
   const budget = money(bs.reduce((a, b) => a + budgetAmount(b), 0)),
     commitment = money(
@@ -335,11 +376,12 @@ export function kpis(s: State, company = "", project = ""): Kpis {
 }
 /** Figures in one currency's own units. */
 export interface CurrencyStat { currency: string; budget: number; utilized: number; paid: number; outstanding: number; hold: number }
-export function currencyStats(s: State, company = "", project = ""): CurrencyStat[] {
+export function currencyStats(s: State, company = "", project = "", budgetId = ""): CurrencyStat[] {
   const os = liveOrders(s).filter(
       (o) =>
         (!company || o.companyId === company) &&
         (!project || o.projectId === project) &&
+        (!budgetId || o.budgetId === budgetId) &&
         !o.rejectedAt,
     ),
     ids = new Set(os.map((o) => o.id));
@@ -349,6 +391,7 @@ export function currencyStats(s: State, company = "", project = ""): CurrencySta
           (b) =>
             (!company || b.companyId === company) &&
             (!project || b.projectId === project) &&
+            (!budgetId || b.id === budgetId) &&
             (b.currency || "USD") === c.id,
         ),
         orders = os.filter((o) => o.currency === c.id && committed(s, o)),
@@ -1353,12 +1396,21 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
       rec.currency = currency.id;
       rec.rate = prev?.currency === rec.currency ? prev!.rate : currency.rate;
       rec.type = rec.type === "Open" ? "Open" : "Closed";
+      // The budget date is the posting date of its approval, not the day it was entered.
+      rec.date = text(rec.date);
+      need(isDay(rec.date) && rec.date <= today(now), "Enter a valid budget date no later than today");
       if (prev) {
         need(text(d.reason), "Budget revision reason required");
         need(
           prev.companyId === rec.companyId && prev.projectId === rec.projectId,
           "Budget company/project cannot change",
         );
+        // Each revision has its own posting date, from the budget date on and in order.
+        const date = text(d.date);
+        need(isDay(date) && date <= today(now), "Enter a valid revision date no later than today");
+        const dated = revisionDates(prev);
+        need(date >= rec.date && dated.every((x) => x >= rec.date), "A revision cannot be dated before the budget date");
+        need(dated.every((x) => x <= date), "A revision cannot be dated before an earlier revision");
         // A category can be deleted only when no request refers to it; deleted requests
         // that do can no longer be restored.
         removed = prev.categories!.filter((c: Category) => !rec.categories.some((x: Category) => x.id === c.id));
@@ -1370,11 +1422,13 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
           ...(prev.revisions || []),
           {
             at: new Date(now).toISOString(),
+            date,
             by: u.name,
             reason: text(d.reason),
             currency: prev.currency,
             rate: prev.rate,
             type: prev.type || "Closed",
+            ...(prev.date ? { budgetDate: prev.date } : {}),
             categories: structuredClone(prev.categories),
           },
         ];
@@ -1407,6 +1461,11 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
     need(isOpenBudget(b), "Funds can be added only to an open budget");
     const reason = text(d.reason);
     need(reason, "Note required");
+    // The posting date of the addition, from the budget date on and in order.
+    const date = text(d.date);
+    need(isDay(date) && date <= today(now), "Enter a valid date no later than today");
+    need(!b.date || date >= b.date, "Funds cannot be dated before the budget date");
+    need(revisionDates(b).every((x) => x <= date), "Funds cannot be dated before an earlier revision");
     need(Array.isArray(d.categories) && d.categories.length, "Add funds to at least one category");
     const categories = structuredClone(b.categories), added: Category[] = [];
     for (const x of d.categories) {
@@ -1429,7 +1488,7 @@ export function apply(s: State, u: User, a: Command, now: number = Date.now()): 
     const total = money(added.reduce((n, c) => n + c.amount, 0));
     b.revisions = [
       ...(b.revisions || []),
-      { at, by: u.name, reason, currency: b.currency, rate: b.rate, type: b.type, categories: b.categories, added },
+      { at, date, by: u.name, reason, currency: b.currency, rate: b.rate, type: b.type, categories: b.categories, added },
     ];
     b.categories = categories;
     entity = b.id;

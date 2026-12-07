@@ -60,7 +60,8 @@ function BudgetCard({ b, canManage }: BudgetCardProps) {
           {`USD · ${currency === "USD" ? "approved in USD" : `approved in ${currency} at ${fmt(b.rate)} per USD 1`}`}
           {open ? ` · Open budget, no spending limit${available < -0.005 ? `; utilized is USD ${fmt(-available)} above the funds added` : ""}`
             : available < -0.005 ? <span className="negative font-semibold text-danger">{` · Over budget by USD ${fmt(-available)}; inform Finance`}</span> : null}
-          {last ? ` · ${b.revisions.length} ${b.revisions.length === 1 ? "change" : "changes"}, last ${shortDate(String(last.at).slice(0, 10))}` : " · No revisions"}
+          {b.date ? ` · Budget date ${shortDate(b.date)}` : " · No budget date"}
+          {last ? ` · ${b.revisions.length} ${b.revisions.length === 1 ? "change" : "changes"}, last ${shortDate(last.date || String(last.at).slice(0, 10))}` : " · No revisions"}
         </Help>
       </div>
       {rows.length ? (
